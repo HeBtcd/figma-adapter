@@ -1,0 +1,30 @@
+{
+ "about": "The name an instance gets by default: a variant's is its component set's, a plain component's its own. Rules are keyed by the shape of the component's parent; evidence counts the instances each rule was checked against. Made by translator/name-table.mjs from decoded docs; re-run when Figma changes.",
+ "rules": [
+  {
+   "componentParent": "COMPONENT_SET",
+   "name": "set"
+  },
+  {
+   "componentParent": "isStateGroup",
+   "name": "set"
+  },
+  {
+   "componentParent": "any",
+   "name": "component"
+  }
+ ],
+ "evidence": {
+  "instances": 1906,
+  "matched": 1906,
+  "external": 0,
+  "byRule": {
+   "COMPONENT_SET": 953,
+   "isStateGroup": 953,
+   "any": 0
+  },
+  "uncovered": [
+   "any"
+  ]
+ }
+}

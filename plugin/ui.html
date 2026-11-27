@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: #2c2c2c; --off: #3a3a3a; --off-fg: #8a8a8a;
+    --accent: #0d99ff; --accent-hover: #2aa6ff; --accent-track: #164866;
+    --ok: #14ae5c; --err: #f24822;
+    --ease: cubic-bezier(.2, .8, .2, 1);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; }
+  body { background: var(--bg); font: 11px -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .bar { height: 100%; padding: var(--pad); }
+
+  button {
+    position: relative; overflow: hidden;
+    width: 100%; height: var(--btn); border: 0; border-radius: 6px;
+    color: #fff; font: inherit; font-size: 12px; font-weight: 600; letter-spacing: .01em;
+    background: var(--accent); cursor: pointer;
+    transition: background-color .16s var(--ease), transform .09s var(--ease);
+  }
+  button[data-tone="idle"]:hover:not(:disabled) { background: var(--accent-hover); }
+  button[data-tone="idle"]:disabled { background: var(--off); color: var(--off-fg); cursor: default; }
+  button[data-tone="running"] { background: var(--accent-track); cursor: progress; }
+  button[data-tone="saved"] { background: var(--ok); cursor: default; }
+  button[data-tone="failed"] { background: var(--err); }
+  button:active:not(:disabled) { transform: scale(.97); }
+
+  .fill {
+    position: absolute; left: 0; top: 0; bottom: 0; width: 0;
+    background: var(--accent); transition: width .18s linear;
+  }
+  button:not([data-tone="running"]) .fill { width: 0 !important; transition: none; }
+  .fill.sweep { width: 30%; animation: sweep 1s var(--ease) infinite; }
+  @keyframes sweep { from { left: -30% } to { left: 100% } }
+
+  .label { position: relative; display: block; animation: settle .16s var(--ease); }
+  @keyframes settle { from { transform: translateY(-6px); opacity: 0 } }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+
+<div class="bar">
+  <button id="go" data-tone="idle" disabled><span class="fill" id="fill"></span><span class="label" id="label">Export</span></button>
+</div>
+
+<script>
+/*__LIB__*/
+/*__APP__*/
+</script>
