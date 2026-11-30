@@ -1,4 +1,8 @@
 
+// Provenance: width 320 and window height 54 were present in the first synced upstream
+// commit (figma.showUI call, rationale untraced — flattened sync ends the archaeology).
+// The honest atoms are width and total height; btn is not independent but a factorization:
+// 34 = 54 − 2·pad. pad 10 is the only truly free parameter of the three.
 export const FRAME = {
   width: 320,
   pad: 10,
