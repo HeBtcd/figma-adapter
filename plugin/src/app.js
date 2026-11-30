@@ -24,6 +24,10 @@ let keyHint = null;
 // One concept: the export basket. Empty = export entire document; non-empty = export
 // exactly the pasted/curated layers (across any pages).
 const basket = new Map();
+const addBtn = document.getElementById('add');
+// Canvas selection mirror, fed by the backend's selectionchange posts. Drives only the
+// add button's count and disabled state; the basket itself never auto-populates.
+let selNodes = [];
 
 // The gesture is taught once, in the empty state, as keyboard furniture: copy in the canvas,
 // paste here. Platform modifier is real (Cmd on macOS), not a guess.
@@ -68,7 +72,7 @@ function renderBasket() {
     pgn.textContent = n.page;
     const x = document.createElement('span');
     x.className = 'x';
-    x.textContent = '×';
+    x.textContent = '−';
     row.append(nm, pgn, x);
     x.title = 'Remove';
     const remove = () => {
@@ -100,6 +104,15 @@ function render() {
   go.title = c.hint;
   fill.classList.toggle('sweep', c.sweep);
   fill.style.width = c.fill;
+
+  // Fresh = selected in canvas but not yet collected. The button tells exactly what a click
+  // will do ("+N") or why it is dormant ("+", disabled).
+  const fresh = selNodes.filter((nd) => !basket.has(nd.id));
+  addBtn.disabled = fresh.length === 0;
+  addBtn.textContent = fresh.length ? '+' + fresh.length : '+';
+  addBtn.title = fresh.length
+    ? 'Add ' + fresh.length + ' selected layer' + (fresh.length === 1 ? '' : 's')
+    : selNodes.length ? 'All selected layers already collected' : 'Select layers on canvas first';
 
   const hasBasket = basket.size > 0;
   hintEl.hidden = hasBasket;
@@ -146,6 +159,10 @@ window.onmessage = (e) => {
       bags[b].push({ path: m.path, b64: m.b64 });
       return;
     }
+    if (m.type === 'selection') {
+      selNodes = Array.isArray(m.nodes) ? m.nodes : [];
+      return render();
+    }
     if (m.type === 'resolved-nodes') {
       const list = Array.isArray(m.nodes) ? m.nodes : [];
       if (!list.length) {
@@ -182,6 +199,13 @@ go.onclick = () => {
 
 bclearEl.onclick = () => {
   basket.clear();
+  render();
+};
+
+addBtn.onclick = () => {
+  const fresh = selNodes.filter((nd) => !basket.has(nd.id));
+  if (!fresh.length) return;
+  for (const nd of fresh) basket.set(nd.id, nd);
   render();
 };
 

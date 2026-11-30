@@ -37,6 +37,17 @@ const UI_HTML = ${JSON.stringify(ui)};
 ${job}
 figma.showUI(UI_HTML, { width: ${FRAME.width}, height: ${HEIGHT}, title: "Roundtrip Export" });
 
+const postSelection = () => {
+  try {
+    figma.ui.postMessage({
+      type: "selection",
+      nodes: figma.currentPage.selection.slice(0, 500).map((n) => ({ id: n.id, name: n.name, page: figma.currentPage.name })),
+    });
+  } catch (e) {}
+};
+figma.on("selectionchange", postSelection);
+figma.on("currentpagechange", postSelection);
+
 // Prefs are global for scope/packaging but per-file for the page unchecked state:
 // storing one file's page ids in a shared bucket would leak meaningless ids into
 // every other document. The prefs message is posted unconditionally — even when empty —
@@ -138,6 +149,7 @@ figma.ui.onmessage = async (msg) => {
   }
 };
 
+try { postSelection(); } catch (e) {}
 `;
 
 writeFileSync(join(HERE, "code.js"), code);
