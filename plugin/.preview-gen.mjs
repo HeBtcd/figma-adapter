@@ -55,6 +55,7 @@ f.onload = () => {
   f.contentWindow.addEventListener('error', (ev) => report('jserror', ev.message + ' @' + ev.lineno));
   setTimeout(() => reply({ type: 'pages', list: onePage ? [pages[0]] : pages }), 150);
   setTimeout(() => reply({ type: 'prefs', value: { unchecked: q.includes('uncheck') ? ['0:2','0:4','0:6'] : [] } }), 200);
+  if (!q.includes('nosel')) setTimeout(() => reply({ type: 'selection', nodes: [{id:'10:1',name:'Header / nav',page:'Home'},{id:'10:2',name:'Hero illustration',page:'Home'}] }), 250);
   if (q.includes('pasted')) setTimeout(() => reply({ type: 'resolved-nodes', nodes: [{id:'20:1',name:'Primary CTA',page:'Components'},{id:'30:1',name:'Hero Banner',page:'Marketing pages'}] }), 300);
   setTimeout(() => probe('t+400'), 800);
   setTimeout(() => probe('t+2000'), 2400);

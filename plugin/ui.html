@@ -31,7 +31,7 @@
   }
 
   /* Single focal point */
-  .bar { display: flex; padding: var(--pad); }
+  .bar { display: flex; gap: 8px; padding: var(--pad); }
   #go {
     position: relative; overflow: hidden; flex: 1; min-width: 0;
     height: var(--btn); border-radius: 6px; background: var(--accent);
@@ -57,6 +57,20 @@
 
   .label { position: relative; display: block; animation: settle .18s var(--ease); }
   @keyframes settle { from { transform: translateY(-5px); opacity: 0 } }
+
+  /* The mouse-path sibling of Ctrl+V: always present so the feature is discoverable, always
+     monochrome so the focal point is untouched. Content is "+" when idle or "+N" when the
+     canvas selection would actually add N fresh layers: the count is the honest signifier of
+     what the click will do. Fixed width keeps bar geometry static as the count changes. */
+  #add {
+    flex: none; width: 40px; height: var(--btn); border-radius: 6px;
+    font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
+    color: var(--fg); background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14);
+    transition: background-color var(--t-fade) var(--ease), border-color var(--t-fade) var(--ease), color var(--t-fade) var(--ease), transform var(--t-press) var(--ease);
+  }
+  #add:hover:not(:disabled) { background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .26); }
+  #add:active:not(:disabled) { transform: scale(.95); }
+  #add:disabled { color: var(--dimmer); border-color: var(--line); background: transparent; cursor: default; }
 
   /* Empty state IS the onboarding surface. The keycap treatment renders the shortcut as
      keyboard furniture rather than prose: a signifier you can read at a glance, not a
@@ -121,6 +135,7 @@
 <div id="app">
   <div class="bar">
     <button id="go" data-tone="idle"><span class="fill" id="fill"></span><span class="label" id="label">Export</span></button>
+    <button id="add" disabled aria-label="Add selected layers">+</button>
   </div>
   <div id="hint"></div>
   <div id="basket" hidden>
