@@ -2,42 +2,50 @@
 <meta charset="utf-8">
 <style>
   :root {
-    /* Figma native dark tokens */
-    --bg: #2c2c2c;
-    --surface: rgba(255, 255, 255, .04);
-    --surface-hover: rgba(255, 255, 255, .075);
-    --ink: rgba(255, 255, 255, .92);
-    --ink-2: rgba(255, 255, 255, .52);
-    --ink-3: rgba(255, 255, 255, .30);
-    --hairline: rgba(255, 255, 255, .09);
-    --hairline-strong: rgba(255, 255, 255, .16);
+    /* Colors are not ours to choose: figma.showUI(themeColors: true) injects the host's own
+       --figma-color-* tokens, so the panel tracks the user's light/dark theme exactly.
+       Fallbacks after the comma serve only the off-host preview harness (dark values,
+       provenance: rendered verdict of earlier iterations). */
+    --bg: var(--figma-color-bg, #2c2c2c);
+    --bg-hover: var(--figma-color-bg-hover, rgba(255, 255, 255, .06));
+    --bg-pressed: var(--figma-color-bg-pressed, rgba(255, 255, 255, .10));
+    --bg-section: var(--figma-color-bg-secondary, rgba(255, 255, 255, .035));
+    --ink: var(--figma-color-text, rgba(255, 255, 255, .9));
+    --ink-2: var(--figma-color-text-secondary, rgba(255, 255, 255, .5));
+    --ink-3: var(--figma-color-text-tertiary, rgba(255, 255, 255, .3));
+    --hairline: var(--figma-color-border, rgba(255, 255, 255, .08));
 
-    --accent: #0d99ff;
-    --accent-hover: #007be5;
-    --accent-press: #0066c2;
-    --accent-track: #143d59;
-    --ok: #14ae5c;
-    --err: #f24822;
-    --off: #383838;
-    --off-fg: rgba(255, 255, 255, .28);
+    --accent: var(--figma-color-bg-brand, #0d99ff);
+    /* Native truth from the token table: -pressed equals -hover. The press is carried by
+       squash deformation, not a third color — that shade was never Figma's. */
+    --accent-hover: var(--figma-color-bg-brand-hover, #007be5);
+    --accent-track: var(--figma-color-bg-brand-secondary, #143d59);
+    --on-brand: var(--figma-color-text-onbrand, #fff);
+    --icon-brand: var(--figma-color-icon-brand, #0d99ff);
+    --selected-border: var(--figma-color-border-selected, #0d99ff);
+    --ok: var(--figma-color-bg-success, #14ae5c);
+    --err: var(--figma-color-bg-danger, #f24822);
+    --off: var(--figma-color-bg-disabled, #383838);
+    --off-fg: var(--figma-color-text-disabled, rgba(255, 255, 255, .28));
 
-    /* Disney-inspired timing curves for compact UI:
-       - snappy settle: high damping, crisp arrival
-       - subtle squash/overshoot: restrained for 30px controls */
-    --ease-out: cubic-bezier(.16, 1, .3, 1);
-    --ease-io: cubic-bezier(.25, .8, .25, 1);
-    --spring-subtle: cubic-bezier(.22, 1.28, .36, 1);
-
-    /* Reference class: Nielsen response-time bands: under ~100 ms reads as instantaneous
+    /* Motion has no tokens anywhere; these stay documented free parameters.
+       Reference class: Nielsen response-time bands — under ~100 ms reads as instantaneous
        (t-instant, press feedback), under ~200 ms reads as connected to the gesture
-       (t-fast), t-mid for larger spatial transitions. Free parameters inside the bands. */
-    --t-instant: 80ms;
-    --t-fast: 140ms;
+       (t-fast), t-mid for larger spatial transitions. */
+    --ease-out: cubic-bezier(.2, .9, .3, 1);
+    --ease-in: cubic-bezier(.4, 0, 1, 1);
+    --spring: cubic-bezier(.22, 1.25, .36, 1);
+    --t-instant: 75ms;
+    --t-fast: 150ms;
     --t-mid: 220ms;
 
-    /* Row 28px: Figma's own menu/list rows run 24-32px; 28 was picked by rendered verdict
-       (mock review), not arithmetic. */
+    /* Sizes, reference class @create-figma-plugin/ui v4 source (the de-facto reverse
+       engineering of the editor UI): control height space-24, radius tokens 2/4/6/12,
+       font 11px/line-height 16/weight regular. pad-x 12 = space-small, the panel inset.
+       row 28 and head 36 remain free parameters — no native list-row or panel-header
+       component is being replicated here. */
     --row: 28px;
+    --font-native: 11px/16px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
 
   * { box-sizing: border-box; }
@@ -49,20 +57,16 @@
   }
 
   body {
-    font: 11px/1.35 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font: var(--font-native);
     color: var(--ink);
     -webkit-font-smoothing: antialiased;
     user-select: none;
     font-variant-numeric: tabular-nums;
   }
 
-  /* Single spacing source of truth: uniform pad plus uniform gap. No per-component
-     margin patchwork. */
   #app {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: var(--pad);
   }
 
   button {
@@ -76,11 +80,209 @@
 
   button:focus-visible,
   [tabindex="0"]:focus-visible {
-    outline: 1.5px solid var(--accent);
-    outline-offset: 1px;
+    outline: 1.5px solid var(--selected-border);
+    outline-offset: -1.5px;
   }
 
-  /* Single focal point: the primary CTA owns all color and all job state. */
+  /* ── Inspector header: declares what the export target currently IS ── */
+  .head {
+    display: flex;
+    align-items: center;
+    height: var(--head);
+    padding: 0 8px 0 var(--pad-x);
+    gap: 6px;
+  }
+
+  .head-title {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .head-meta {
+    color: var(--ink-3);
+  }
+
+  .head-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .txt-btn {
+    height: 24px;
+    padding: 0 6px;
+    border-radius: 4px;
+    color: var(--ink-2);
+    transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
+  }
+  .txt-btn:hover { background: var(--bg-hover); color: var(--ink); }
+  .txt-btn:active { background: var(--bg-pressed); }
+  .txt-btn[hidden] { display: none; }
+
+  .icon-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-3);
+    transition:
+      background-color var(--t-fast) var(--ease-out),
+      color var(--t-fast) var(--ease-out),
+      transform var(--t-instant) var(--ease-out);
+  }
+  .icon-btn[aria-disabled="true"] { cursor: default; opacity: .45; }
+  .icon-btn[aria-disabled="false"] { color: var(--ink); }
+  .icon-btn[aria-disabled="false"]:hover { background: var(--bg-hover); }
+  .icon-btn[aria-disabled="false"]:active { background: var(--bg-pressed); transform: scale(.92); }
+
+  /* ── Progressive disclosure: grid-rows fold animates open/closed without JS measurement ── */
+  .fold {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows var(--t-mid) var(--ease-out),
+      opacity var(--t-fast) var(--ease-out);
+  }
+  .fold.open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .fold > .fold-inner {
+    overflow: hidden;
+    /* grid rows collapse to 0fr only if the item may shrink below its content height;
+       without this the closed fold leaks its inner padding/border (~10px). */
+    min-height: 0;
+  }
+
+  /* Contextual selection action: unfolds only when the canvas selection carries fresh nodes */
+  #selbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: var(--row);
+    padding: 0 var(--pad-x);
+    background: var(--bg-section);
+    border-top: 1px solid var(--hairline);
+    color: var(--ink);
+    text-align: left;
+    transition: background-color var(--t-fast) var(--ease-out);
+  }
+  #selbar:hover { background: var(--bg-hover); }
+  #selbar:active { background: var(--bg-pressed); }
+  #selbar svg { flex: none; color: var(--icon-brand); }
+  #selbar .sel-txt {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ── Layer list: full-bleed rows, zero inner chrome ── */
+  .list-wrap {
+    border-top: 1px solid var(--hairline);
+    padding: 4px 0;
+  }
+
+  .list-scroll {
+    max-height: calc(var(--row) * 5.5);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .list-scroll.more {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent 100%);
+  }
+  .list-scroll::-webkit-scrollbar { width: 4px; }
+  .list-scroll::-webkit-scrollbar-thumb {
+    background: var(--hairline);
+    border-radius: 999px;
+  }
+
+  .brow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: var(--row);
+    padding: 0 8px 0 var(--pad-x);
+    animation: rowIn var(--t-fast) var(--ease-out) both;
+    transition:
+      background-color var(--t-instant) var(--ease-out),
+      opacity var(--t-fast) var(--ease-in),
+      height var(--t-fast) var(--ease-in),
+      transform var(--t-fast) var(--ease-in);
+  }
+  @keyframes rowIn {
+    from { opacity: 0; transform: translateY(-3px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .brow:hover { background: var(--bg-hover); }
+
+  .brow .glyph { flex: none; color: var(--ink-3); }
+  .brow .nm {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+  }
+  .brow .pgn {
+    flex: 0 1 30%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-3);
+    font-size: 10px;
+    text-align: right;
+  }
+  /* Ghost-until-hover removal: real 24x24 hit target at all times, visually quiet until
+     the row is hovered or focused. Row clicks never remove: accidental loss has no undo. */
+  .brow .x {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink-2);
+    opacity: 0;
+    transition:
+      opacity var(--t-fast) var(--ease-out),
+      background-color var(--t-fast) var(--ease-out),
+      color var(--t-fast) var(--ease-out),
+      transform var(--t-instant) var(--ease-out);
+  }
+  .brow:hover .x,
+  .brow:focus-within .x { opacity: 1; }
+  .brow .x:hover { background: var(--bg-pressed); color: var(--ink); }
+  .brow .x:active { transform: scale(.88); }
+
+  .brow.removing {
+    opacity: 0;
+    height: 0;
+    transform: translateX(8px);
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  /* ── Footer: single focal point ── */
+  .foot {
+    padding: 8px var(--pad-x) 12px;
+    border-top: 1px solid var(--hairline);
+  }
+  /* Seamless when nothing is open above the footer */
+  #app.compact .foot {
+    border-top-color: transparent;
+    padding-top: 2px;
+  }
+
   #go {
     position: relative;
     overflow: hidden;
@@ -88,64 +290,34 @@
     height: var(--btn);
     border-radius: 6px;
     background: var(--accent);
-    color: #fff;
-    font-size: 11px;
-    font-weight: 500;
-    letter-spacing: .005em;
+    color: var(--on-brand);
     text-align: center;
     transform-origin: center bottom;
     transition:
-      background-color var(--t-fast) var(--ease-io),
-      color var(--t-fast) var(--ease-io),
-      transform var(--t-mid) var(--spring-subtle);
+      background-color var(--t-fast) var(--ease-out),
+      transform var(--t-mid) var(--spring);
   }
-
-  #go:hover:not(:disabled) {
-    background: var(--accent-hover);
-  }
-
-  /* Squash and stretch on press: non-uniform deformation anchored at the bottom edge,
-     not a uniform shrink. */
+  #go:hover:not(:disabled) { background: var(--accent-hover); }
+  /* Squash and stretch on press: non-uniform deformation anchored at the bottom edge.
+     The token table gives no distinct pressed color, so deformation carries the press. */
   #go:active:not(:disabled) {
-    background: var(--accent-press);
-    transform: scaleX(1.012) scaleY(.95);
+    background: var(--accent-hover);
+    transform: scaleX(1.01) scaleY(.95);
     transition-duration: var(--t-instant);
     transition-timing-function: var(--ease-out);
   }
+  #go:disabled { background: var(--off); color: var(--off-fg); cursor: default; transform: none; }
 
-  #go:disabled {
-    background: var(--off);
-    color: var(--off-fg);
-    cursor: default;
-    transform: none;
-  }
+  #go[data-tone="running"] { background: var(--accent-track); cursor: progress; }
+  #go[data-tone="saved"]   { background: var(--ok); cursor: default; animation: confirmPop .36s var(--spring); }
+  #go[data-tone="failed"]  { background: var(--err); animation: errShake .32s var(--ease-out); }
 
-  #go[data-tone="running"] {
-    background: var(--accent-track);
-    color: rgba(255, 255, 255, .95);
-    cursor: progress;
-  }
-
-  #go[data-tone="saved"] {
-    background: var(--ok);
-    color: #fff;
-    cursor: default;
-    animation: confirmSquash .36s var(--spring-subtle);
-  }
-
-  #go[data-tone="failed"] {
-    background: var(--err);
-    color: #fff;
-    animation: errorShake .32s var(--ease-out);
-  }
-
-  @keyframes confirmSquash {
+  @keyframes confirmPop {
     0%   { transform: scaleX(1.015) scaleY(.94); }
-    55%  { transform: scaleX(.994) scaleY(1.025); }
+    55%  { transform: scaleX(.994) scaleY(1.02); }
     100% { transform: scale(1); }
   }
-
-  @keyframes errorShake {
+  @keyframes errShake {
     0%, 100% { transform: translateX(0); }
     22% { transform: translateX(-3px); }
     46% { transform: translateX(3px); }
@@ -157,328 +329,75 @@
     position: absolute;
     inset: 0 auto 0 0;
     width: 0;
-    background: rgba(13, 153, 255, .55);
+    background: var(--accent);
     transition: width 160ms linear;
     pointer-events: none;
   }
-
-  #go:not([data-tone="running"]) .fill {
-    width: 0 !important;
-    transition: none;
-  }
-
+  #go:not([data-tone="running"]) .fill { width: 0 !important; transition: none; }
   .fill.sweep {
     width: 34%;
-    animation: progressSweep 1.05s var(--ease-io) infinite;
+    animation: sweep 1.05s var(--ease-out) infinite;
   }
-
-  @keyframes progressSweep {
-    0%   { left: -34%; }
-    100% { left: 100%; }
+  @keyframes sweep {
+    from { left: -34%; }
+    to   { left: 100%; }
   }
 
   .label {
     position: relative;
     z-index: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    animation: labelArrive var(--t-fast) var(--ease-out);
+    display: inline-block;
+    animation: labelIn var(--t-fast) var(--ease-out);
   }
-
-  @keyframes labelArrive {
-    from {
-      opacity: 0;
-      transform: translateY(3px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  /* The basket owns its entrance: the add row is the basket's permanent first row.
-     Dormant (dashed, dim) it is the empty-state surface; active (solid, lit) it says
-     exactly what a click will collect. */
-  #addrow {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: var(--row);
-    padding: 0 8px;
-    border-radius: 5px;
-    border: 1px dashed var(--hairline);
-    color: var(--ink-3);
-    cursor: default;
-    transition:
-      background-color var(--t-fast) var(--ease-out),
-      border-color var(--t-fast) var(--ease-out),
-      color var(--t-fast) var(--ease-out),
-      transform var(--t-fast) var(--ease-out);
-  }
-
-  #addrow .plus {
-    flex: none;
-    width: 12px;
-    text-align: center;
-    font-size: 13px;
-    font-weight: 400;
-    line-height: 1;
-    color: var(--ink-3);
-    transition: transform var(--t-fast) var(--spring-subtle), color var(--t-fast) var(--ease-out);
-  }
-
-  #addrow .txt {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  #addrow.on {
-    border-style: solid;
-    border-color: var(--hairline);
-    background: var(--surface);
-    color: var(--ink);
-    cursor: pointer;
-  }
-
-  #addrow.on .plus {
-    color: var(--ink-2);
-  }
-
-  #addrow.on:hover {
-    background: var(--surface-hover);
-    border-color: var(--hairline-strong);
-  }
-
-  #addrow.on:hover .plus {
-    color: var(--ink);
-    transform: scale(1.12);
-  }
-
-  #addrow.on:active {
-    transform: scale(.99);
-    transition-duration: var(--t-instant);
-  }
-
-  /* Progressive disclosure on the keycap itself: the keyboard path is power-user ink,
-     revealed on hover/focus or while the row is active, never competing with the row's
-     own label. The mouse path is the primary taught gesture; Ctrl+V is the accelerator. */
-  kbd {
-    flex: none;
-    opacity: 0;
-    transform: translateX(3px);
-    font: 500 9px/1 inherit;
-    letter-spacing: .02em;
-    color: var(--ink-3);
-    padding: 2px 4px;
-    border: 1px solid var(--hairline);
-    border-radius: 3px;
-    transition: opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
-  }
-
-  #addrow:hover kbd,
-  #addrow:focus-visible kbd,
-  #addrow.on kbd {
-    opacity: .85;
-    transform: translateX(0);
-  }
-
-  /* Export basket */
-  #basket {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding-top: 6px;
-    border-top: 1px solid var(--hairline);
-    animation: basketOpen var(--t-mid) var(--ease-out);
-  }
-
-  #basket[hidden] {
-    display: none;
-  }
-
-  @keyframes basketOpen {
-    from {
-      opacity: 0;
-      transform: translateY(-4px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  .subhead {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    height: 20px;
-    padding: 0 2px;
-    font-size: 10px;
-    color: var(--ink-2);
-  }
-
-  .clear {
-    color: var(--ink-3);
-    font-size: 10px;
-    padding: 2px 6px;
-    border-radius: 4px;
-    transition:
-      color var(--t-fast) var(--ease-out),
-      background-color var(--t-fast) var(--ease-out);
-  }
-
-  .clear:hover {
-    color: var(--ink);
-    background: var(--surface-hover);
-  }
-
-  .list-scroll {
-    max-height: calc(var(--row) * 5.5);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  .list-scroll.more {
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%);
-  }
-
-  .list-scroll::-webkit-scrollbar {
-    width: 4px;
-  }
-
-  .list-scroll::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, .12);
-    border-radius: 999px;
-  }
-
-  .brow {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: var(--row);
-    padding: 0 4px 0 8px;
-    border-radius: 5px;
-    animation: rowIn var(--t-fast) var(--ease-out) both;
-    transition:
-      background-color var(--t-instant) var(--ease-out),
-      opacity var(--t-fast) var(--ease-out),
-      transform var(--t-fast) var(--ease-out);
-  }
-
-  @keyframes rowIn {
-    from {
-      opacity: 0;
-      transform: translateX(-4px);
-    }
-    to {
-      opacity: 1;
-      transform: translateX(0);
-    }
-  }
-
-  .brow:hover {
-    background: var(--surface);
-  }
-
-  .brow .nm {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink);
-  }
-
-  /* Secondary metadata stays quiet so layer names stay primary */
-  .brow .pgn {
-    flex: 0 1 28%;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink-3);
-    font-size: 10px;
-    text-align: right;
-  }
-
-  /* Ghost-until-hover removal: the x is a real 20x20 button hit target at all times,
-     but visually quiet until the row is hovered or focused. Row clicks never remove:
-     accidental loss has no undo. */
-  .brow .x {
-    flex: none;
-    width: 20px;
-    height: 20px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    border-radius: 4px;
-    color: var(--ink-3);
-    font-size: 13px;
-    line-height: 1;
-    opacity: .55;
-    transition:
-      opacity var(--t-fast) var(--ease-out),
-      color var(--t-fast) var(--ease-out),
-      background-color var(--t-fast) var(--ease-out),
-      transform var(--t-instant) var(--ease-out);
-  }
-
-  .brow:hover .x,
-  .brow:focus-within .x {
-    opacity: 1;
-    color: var(--ink-2);
-  }
-
-  .brow .x:hover {
-    color: var(--ink);
-    background: var(--surface-hover);
-  }
-
-  .brow .x:active {
-    transform: scale(.9);
-  }
-
-  .brow.removing {
-    opacity: 0;
-    transform: translateX(6px);
-    pointer-events: none;
+  @keyframes labelIn {
+    from { opacity: 0; transform: translateY(3px); }
+    to   { opacity: 1; transform: translateY(0); }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after {
-      animation: none !important;
-      transition: none !important;
-    }
+    *, *::before, *::after { animation: none !important; transition: none !important; }
   }
 </style>
 
-<div id="app">
-  <button id="go" data-tone="idle">
-    <span class="fill" id="fill"></span>
-    <span class="label" id="label">Export</span>
-  </button>
-
-  <div id="addrow" role="button" aria-disabled="true" tabindex="0">
-    <span class="plus">+</span>
-    <span class="txt" id="addtxt"></span>
-    <kbd id="addkbd"></kbd>
-  </div>
-
-  <div id="basket" hidden>
-    <div class="subhead">
-      <span id="bcount"></span>
-      <button class="clear" id="bclear" type="button">Clear</button>
+<div id="app" class="compact">
+  <header class="head">
+    <span class="head-title" id="htitle">Document</span>
+    <span class="head-meta" id="hmeta">All pages</span>
+    <div class="head-actions">
+      <button class="txt-btn" id="bclear" type="button" hidden>Clear</button>
+      <button class="icon-btn" id="addbtn" type="button" aria-disabled="true" title="Select layers on canvas or paste">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M6 2.25v7.5M2.25 6h7.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+        </svg>
+      </button>
     </div>
-    <div class="list-scroll" id="brows"></div>
+  </header>
+
+  <div class="fold" id="selfold">
+    <div class="fold-inner">
+      <button id="selbar" type="button">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <path d="M6 2.25v7.5M2.25 6h7.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
+        </svg>
+        <span class="sel-txt" id="seltxt"></span>
+      </button>
+    </div>
   </div>
+
+  <div class="fold" id="basketfold">
+    <div class="fold-inner">
+      <div class="list-wrap">
+        <div class="list-scroll" id="brows"></div>
+      </div>
+    </div>
+  </div>
+
+  <footer class="foot">
+    <button id="go" type="button" data-tone="idle">
+      <span class="fill" id="fill"></span>
+      <span class="label" id="label">Export document</span>
+    </button>
+  </footer>
 </div>
 
 <script>

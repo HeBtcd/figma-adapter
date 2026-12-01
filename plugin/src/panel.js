@@ -1,16 +1,20 @@
 
-// Provenance: width 320 survives from the first synced upstream commit (rationale
-// untraced — flattened sync ends the archaeology). btn 30 is reference class: Figma's
-// own primary buttons in panel UI. pad 10 is the free parameter. HEIGHT is not a free
-// parameter at all but the sum of the empty state's boxes in the gap layout:
-// pad + btn + gap 8 + add row 28 + pad.
+// Geometry provenance, audited against primary sources 2026-12:
+// - width 280: free parameter. Plugin windows are floating, not sidebar panels; no native
+//   width standard exists anywhere. (320 before it was equally untraceable legacy.)
+// - pad 12: reference class @create-figma-plugin/ui v4 — space-small 12px, the panel inset.
+// - btn 24: reference class ibid. — primary button height is var(--space-24) = 24px.
+//   30/32 have no provenance anywhere in Figma's panel UI; those were web-thinking sizes.
+// - head 36: free parameter — no native panel-header component is being replicated.
+// HEIGHT is derived, not free: head + compact foot (padding-top 2 + btn + padding-bottom pad + border-top 1, all CSS facts).
 export const FRAME = {
-  width: 320,
-  pad: 10,
-  btn: 30,
+  width: 280,
+  pad: 12,
+  btn: 24,
+  head: 36,
 };
 
-export const HEIGHT = FRAME.pad + FRAME.btn + 8 + 28 + FRAME.pad;
+export const HEIGHT = FRAME.head + 2 + FRAME.btn + FRAME.pad + 1;
 
 export const initial = { k: "idle" };
 
