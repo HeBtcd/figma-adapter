@@ -4,12 +4,11 @@
   :root {
     /* Colors are not ours to choose: figma.showUI(themeColors: true) injects the host's own
        --figma-color-* tokens, so the panel tracks the user's light/dark theme exactly.
-       Fallbacks after the comma serve only the off-host preview harness (dark values,
-       provenance: rendered verdict of earlier iterations). */
+       Fallbacks after the comma serve only the off-host preview harness. */
     --bg: var(--figma-color-bg, #2c2c2c);
     --bg-hover: var(--figma-color-bg-hover, rgba(255, 255, 255, .06));
     --bg-pressed: var(--figma-color-bg-pressed, rgba(255, 255, 255, .10));
-    --bg-section: var(--figma-color-bg-secondary, rgba(255, 255, 255, .035));
+    --bg-section: var(--figma-color-bg-secondary, rgba(255, 255, 255, .045));
     --ink: var(--figma-color-text, rgba(255, 255, 255, .9));
     --ink-2: var(--figma-color-text-secondary, rgba(255, 255, 255, .5));
     --ink-3: var(--figma-color-text-tertiary, rgba(255, 255, 255, .3));
@@ -42,8 +41,7 @@
     /* Sizes, reference class @create-figma-plugin/ui v4 source (the de-facto reverse
        engineering of the editor UI): control height space-24, radius tokens 2/4/6/12,
        font 11px/line-height 16/weight regular. pad-x 12 = space-small, the panel inset.
-       row 28 and head 36 remain free parameters — no native list-row or panel-header
-       component is being replicated here. */
+       row 28 remains a free parameter — no native list-row component is replicated. */
     --row: 28px;
     --font-native: 11px/16px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
@@ -64,6 +62,10 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* One column of rows, one grammar: every row's text starts at pad-x and every row's
+     trailing action ends at width minus pad-x. The action column is a constant of the
+     layout across all states — the selbar's plus and a data row's minus occupy the exact
+     same slot. No zone invents its own alignment. */
   #app {
     display: flex;
     flex-direction: column;
@@ -84,61 +86,7 @@
     outline-offset: -1.5px;
   }
 
-  /* ── Inspector header: declares what the export target currently IS ── */
-  .head {
-    display: flex;
-    align-items: center;
-    height: var(--head);
-    padding: 0 8px 0 var(--pad-x);
-    gap: 6px;
-  }
-
-  .head-title {
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .head-meta {
-    color: var(--ink-3);
-  }
-
-  .head-actions {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-
-  .txt-btn {
-    height: 24px;
-    padding: 0 6px;
-    border-radius: 4px;
-    color: var(--ink-2);
-    transition: background-color var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out);
-  }
-  .txt-btn:hover { background: var(--bg-hover); color: var(--ink); }
-  .txt-btn:active { background: var(--bg-pressed); }
-  .txt-btn[hidden] { display: none; }
-
-  .icon-btn {
-    width: 24px;
-    height: 24px;
-    border-radius: 4px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--ink-3);
-    transition:
-      background-color var(--t-fast) var(--ease-out),
-      color var(--t-fast) var(--ease-out),
-      transform var(--t-instant) var(--ease-out);
-  }
-  .icon-btn[aria-disabled="true"] { cursor: default; opacity: .45; }
-  .icon-btn[aria-disabled="false"] { color: var(--ink); }
-  .icon-btn[aria-disabled="false"]:hover { background: var(--bg-hover); }
-  .icon-btn[aria-disabled="false"]:active { background: var(--bg-pressed); transform: scale(.92); }
-
-  /* ── Progressive disclosure: grid-rows fold animates open/closed without JS measurement ── */
+  /* Progressive disclosure: grid-rows fold animates open/closed without JS measurement */
   .fold {
     display: grid;
     grid-template-rows: 0fr;
@@ -153,28 +101,44 @@
   }
   .fold > .fold-inner {
     overflow: hidden;
-    /* grid rows collapse to 0fr only if the item may shrink below its content height;
-       without this the closed fold leaks its inner padding/border (~10px). */
+    /* grid rows collapse to 0fr only if the item may shrink below its content height */
     min-height: 0;
   }
 
-  /* Contextual selection action: unfolds only when the canvas selection carries fresh nodes */
+  /* Trailing action slot: one position, one size, every row. Quiet until its row is
+     hovered or focused, never absent — the slot geometry never shifts. */
+  .act {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition:
+      background-color var(--t-fast) var(--ease-out),
+      color var(--t-fast) var(--ease-out),
+      opacity var(--t-fast) var(--ease-out),
+      transform var(--t-instant) var(--ease-out);
+  }
+
+  /* The contextual selection row: unfolds only while the canvas selection carries fresh
+     nodes. Text states the object, the trailing plus is the verb; the whole row is the
+     hit area. The section fill marks it as the action row among data rows. */
   #selbar {
     display: flex;
     align-items: center;
     gap: 8px;
     width: 100%;
     height: var(--row);
-    padding: 0 var(--pad-x);
+    padding: 0 8px 0 var(--pad-x);
     background: var(--bg-section);
-    border-top: 1px solid var(--hairline);
     color: var(--ink);
     text-align: left;
     transition: background-color var(--t-fast) var(--ease-out);
   }
   #selbar:hover { background: var(--bg-hover); }
   #selbar:active { background: var(--bg-pressed); }
-  #selbar svg { flex: none; color: var(--icon-brand); }
   #selbar .sel-txt {
     flex: 1;
     min-width: 0;
@@ -182,13 +146,11 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  #selbar .act { color: var(--icon-brand); }
+  #selbar:hover .act { transform: scale(1.1); }
 
-  /* ── Layer list: full-bleed rows, zero inner chrome ── */
-  .list-wrap {
-    border-top: 1px solid var(--hairline);
-    padding: 4px 0;
-  }
-
+  /* Basket rows: the only data the panel owns. Name is the data, page is the
+     disambiguator (the basket exists for cross-page collection), minus corrects. */
   .list-scroll {
     max-height: calc(var(--row) * 5.5);
     overflow-y: auto;
@@ -222,7 +184,6 @@
   }
   .brow:hover { background: var(--bg-hover); }
 
-  .brow .glyph { flex: none; color: var(--ink-3); }
   .brow .nm {
     flex: 1;
     min-width: 0;
@@ -241,23 +202,9 @@
     font-size: 10px;
     text-align: right;
   }
-  /* Ghost-until-hover removal: real 24x24 hit target at all times, visually quiet until
-     the row is hovered or focused. Row clicks never remove: accidental loss has no undo. */
   .brow .x {
-    flex: none;
-    width: 24px;
-    height: 24px;
-    border-radius: 4px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     color: var(--ink-2);
     opacity: 0;
-    transition:
-      opacity var(--t-fast) var(--ease-out),
-      background-color var(--t-fast) var(--ease-out),
-      color var(--t-fast) var(--ease-out),
-      transform var(--t-instant) var(--ease-out);
   }
   .brow:hover .x,
   .brow:focus-within .x { opacity: 1; }
@@ -272,7 +219,7 @@
     pointer-events: none;
   }
 
-  /* ── Footer: single focal point ── */
+  /* Footer: single focal point, the only colored shape in any state */
   .foot {
     padding: 8px var(--pad-x) 12px;
     border-top: 1px solid var(--hairline);
@@ -298,8 +245,6 @@
       transform var(--t-mid) var(--spring);
   }
   #go:hover:not(:disabled) { background: var(--accent-hover); }
-  /* Squash and stretch on press: non-uniform deformation anchored at the bottom edge.
-     The token table gives no distinct pressed color, so deformation carries the press. */
   #go:active:not(:disabled) {
     background: var(--accent-hover);
     transform: scaleX(1.01) scaleY(.95);
@@ -360,35 +305,22 @@
 </style>
 
 <div id="app" class="compact">
-  <header class="head">
-    <span class="head-title" id="htitle">Document</span>
-    <span class="head-meta" id="hmeta">All pages</span>
-    <div class="head-actions">
-      <button class="txt-btn" id="bclear" type="button" hidden>Clear</button>
-      <button class="icon-btn" id="addbtn" type="button" aria-disabled="true" title="Select layers on canvas or paste">
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M6 2.25v7.5M2.25 6h7.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
-        </svg>
-      </button>
-    </div>
-  </header>
-
   <div class="fold" id="selfold">
     <div class="fold-inner">
       <button id="selbar" type="button">
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-          <path d="M6 2.25v7.5M2.25 6h7.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
-        </svg>
         <span class="sel-txt" id="seltxt"></span>
+        <span class="act" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+            <path d="M6 2.25v7.5M2.25 6h7.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+          </svg>
+        </span>
       </button>
     </div>
   </div>
 
   <div class="fold" id="basketfold">
     <div class="fold-inner">
-      <div class="list-wrap">
-        <div class="list-scroll" id="brows"></div>
-      </div>
+      <div class="list-scroll" id="brows"></div>
     </div>
   </div>
 

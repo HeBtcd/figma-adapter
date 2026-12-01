@@ -5,16 +5,16 @@
 // - pad 12: reference class @create-figma-plugin/ui v4 — space-small 12px, the panel inset.
 // - btn 24: reference class ibid. — primary button height is var(--space-24) = 24px.
 //   30/32 have no provenance anywhere in Figma's panel UI; those were web-thinking sizes.
-// - head 36: free parameter — no native panel-header component is being replicated.
-// HEIGHT is derived, not free: head + compact foot (padding-top 2 + btn + padding-bottom pad + border-top 1, all CSS facts).
+// HEIGHT is derived, not free: the compact state is the footer alone — padding-top 2 +
+// btn + padding-bottom pad + border-top 1 (all CSS facts). The export button is the only
+// constant of the interface; everything else unfolds above it.
 export const FRAME = {
   width: 280,
   pad: 12,
   btn: 24,
-  head: 36,
 };
 
-export const HEIGHT = FRAME.head + 2 + FRAME.btn + FRAME.pad + 1;
+export const HEIGHT = 2 + FRAME.btn + FRAME.pad + 1;
 
 export const initial = { k: "idle" };
 
