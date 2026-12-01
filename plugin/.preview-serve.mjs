@@ -16,7 +16,7 @@ http.createServer((q, s) => {
     });
     return;
   }
-  const p = join(".preview", q.url === "/" ? "index.html" : q.url.split("?")[0]);
+  const p = join(".preview", q.url.split("?")[0] === "/" ? "index.html" : q.url.split("?")[0]);
   try {
     const d = readFileSync(p);
     s.writeHead(200, { "content-type": "text/html" });

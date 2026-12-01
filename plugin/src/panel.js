@@ -2,15 +2,15 @@
 // Provenance: width 320 survives from the first synced upstream commit (rationale
 // untraced — flattened sync ends the archaeology). btn 30 is reference class: Figma's
 // own primary buttons in panel UI. pad 10 is the free parameter. HEIGHT is not a free
-// parameter at all but the sum of the empty state's boxes: bar (pad 10 + btn 30) +
-// add row (margin 6 + row 28) + bottom pad 10.
+// parameter at all but the sum of the empty state's boxes in the gap layout:
+// pad + btn + gap 8 + add row 28 + pad.
 export const FRAME = {
   width: 320,
   pad: 10,
   btn: 30,
 };
 
-export const HEIGHT = FRAME.pad + FRAME.btn + 6 + 28 + FRAME.pad;
+export const HEIGHT = FRAME.pad + FRAME.btn + 8 + 28 + FRAME.pad;
 
 export const initial = { k: "idle" };
 

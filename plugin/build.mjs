@@ -9,13 +9,12 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 // (non-srcdoc) UI iframe into quirks mode and renders the BOM as a 15px line above the bar.
 const read = (...p) => readFileSync(join(HERE, ...p), "utf8").replace(/^\uFEFF/, "");
 
-// Content ceiling, derived then corrected by rendered verdict: arithmetic gave 267 but the
-// measured subhead is 25px, not 23 (film-frame measurement beats font-metrics guessing).
-// bar (pad 10 + btn 30 = 40) + add row (margin 6 + row 28 = 34) + basket margin 6 + subhead 25
-// + scrollable list cap (5.5 rows x 28 = 154) + app bottom pad 10 = 269. The list's own
-// 5.5-row cap is what makes a finite ceiling exist at all; this clamp can never clip real
-// content because content physically cannot grow past it.
-const MAX_H = 269;
+// Content ceiling, derived not guessed: empty state (pad 10 + btn 30 + gap 8 + row 28
+// + pad 10 = 86) + gap before basket 8 + basket chrome (padding-top 6 + border 1 +
+// subhead 20 + gap 4 = 31) + scrollable list cap (5.5 rows x 28 = 154) = 279. The list's
+// own 5.5-row cap is what makes a finite ceiling exist at all; this clamp can never clip
+// real content because content physically cannot grow past it.
+const MAX_H = 279;
 // Order-of-magnitude bound, openly not a derivation: a Ctrl+A copy of a whole document can
 // carry thousands of node ids; flooding the message channel with all of them is the failure
 // this prevents. 500 is far above any realistic hand-pick and far below pathological paste.
