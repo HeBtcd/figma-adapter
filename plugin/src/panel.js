@@ -1,15 +1,16 @@
 
-// Provenance: width 320 and window height 54 were present in the first synced upstream
-// commit (figma.showUI call, rationale untraced — flattened sync ends the archaeology).
-// The honest atoms are width and total height; btn is not independent but a factorization:
-// 34 = 54 − 2·pad. pad 10 is the only truly free parameter of the three.
+// Provenance: width 320 survives from the first synced upstream commit (rationale
+// untraced — flattened sync ends the archaeology). btn 30 is reference class: Figma's
+// own primary buttons in panel UI. pad 10 is the free parameter. HEIGHT is not a free
+// parameter at all but the sum of the empty state's boxes: bar (pad 10 + btn 30) +
+// add row (margin 6 + row 28) + bottom pad 10.
 export const FRAME = {
   width: 320,
   pad: 10,
-  btn: 34,
+  btn: 30,
 };
 
-export const HEIGHT = FRAME.pad + FRAME.btn + FRAME.pad;
+export const HEIGHT = FRAME.pad + FRAME.btn + 6 + 28 + FRAME.pad;
 
 export const initial = { k: "idle" };
 

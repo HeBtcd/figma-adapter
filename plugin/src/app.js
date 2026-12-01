@@ -1,7 +1,9 @@
 const app = document.getElementById('app');
 const go = document.getElementById('go');
 const fill = document.getElementById('fill');
-const hintEl = document.getElementById('hint');
+const addrowEl = document.getElementById('addrow');
+const addtxtEl = document.getElementById('addtxt');
+const addkbdEl = document.getElementById('addkbd');
 const basketEl = document.getElementById('basket');
 const browsEl = document.getElementById('brows');
 const bcountEl = document.getElementById('bcount');
@@ -24,15 +26,15 @@ let keyHint = null;
 // One concept: the export basket. Empty = export entire document; non-empty = export
 // exactly the pasted/curated layers (across any pages).
 const basket = new Map();
-const addBtn = document.getElementById('add');
 // Canvas selection mirror, fed by the backend's selectionchange posts. Drives only the
-// add button's count and disabled state; the basket itself never auto-populates.
+// add row's label and state; the basket itself never auto-populates.
 let selNodes = [];
 
-// The gesture is taught once, in the empty state, as keyboard furniture: copy in the canvas,
-// paste here. Platform modifier is real (Cmd on macOS), not a guess.
+// The keycap lives inside the add row permanently: the keyboard path is taught where the
+// mouse path acts, one surface for both gestures. Platform modifier is real (Cmd on
+// macOS), not a guess.
 const MOD = /Mac/i.test(navigator.platform) ? '⌘' : 'Ctrl';
-hintEl.innerHTML = '<kbd>' + MOD + ' C</kbd> in canvas, <kbd>' + MOD + ' V</kbd> here';
+addkbdEl.textContent = MOD + ' V';
 
 function post(msg) {
   parent.postMessage({ pluginMessage: msg }, '*');
@@ -105,17 +107,20 @@ function render() {
   fill.classList.toggle('sweep', c.sweep);
   fill.style.width = c.fill;
 
-  // Fresh = selected in canvas but not yet collected. The button tells exactly what a click
-  // will do ("+N") or why it is dormant ("+", disabled).
+  // Fresh = selected in canvas but not yet collected. The row tells exactly what a click
+  // will do ("Add 2 selected") or what is missing ("Select on canvas to add").
   const fresh = selNodes.filter((nd) => !basket.has(nd.id));
-  addBtn.disabled = fresh.length === 0;
-  addBtn.textContent = fresh.length ? '+' + fresh.length : '+';
-  addBtn.title = fresh.length
-    ? 'Add ' + fresh.length + ' selected layer' + (fresh.length === 1 ? '' : 's')
-    : selNodes.length ? 'All selected layers already collected' : 'Select layers on canvas first';
+  const on = fresh.length > 0;
+  addrowEl.classList.toggle('on', on);
+  addrowEl.setAttribute('aria-disabled', on ? 'false' : 'true');
+  addtxtEl.textContent = on
+    ? 'Add ' + fresh.length + ' selected'
+    : selNodes.length ? 'Selected layers already added' : 'Select on canvas to add';
+  addrowEl.title = on
+    ? 'Collect the canvas selection into the export basket'
+    : selNodes.length ? 'Everything selected is already in the basket' : 'Select layers on the canvas first, or paste with ' + MOD + '+V';
 
   const hasBasket = basket.size > 0;
-  hintEl.hidden = hasBasket;
   basketEl.hidden = !hasBasket;
   bcountEl.textContent = hasBasket ? basket.size + (basket.size === 1 ? ' layer' : ' layers') : '';
   renderBasket();
@@ -202,11 +207,18 @@ bclearEl.onclick = () => {
   render();
 };
 
-addBtn.onclick = () => {
+function addSelection() {
   const fresh = selNodes.filter((nd) => !basket.has(nd.id));
   if (!fresh.length) return;
   for (const nd of fresh) basket.set(nd.id, nd);
   render();
+}
+
+addrowEl.onclick = addSelection;
+addrowEl.onkeydown = (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  e.preventDefault();
+  addSelection();
 };
 
 document.addEventListener('paste', (e) => {

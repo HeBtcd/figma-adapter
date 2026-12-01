@@ -2,43 +2,51 @@
 <meta charset="utf-8">
 <style>
   :root {
+    /* Figma-native panel language: the plugin should read as part of the host, not as a
+       web demo inside it. Tokens track Figma's own dark UI: 11px type, hairline borders
+       at 10% white, text at 90/45/28% white, brand blue #0d99ff. */
     --bg: #2c2c2c;
-    --off: #3a3a3a; --off-fg: #777;
-    --accent: #0d99ff; --accent-hover: #2aa6ff; --accent-track: #164866;
+    --ink: rgba(255, 255, 255, .9);
+    --ink-2: rgba(255, 255, 255, .45);
+    --ink-3: rgba(255, 255, 255, .28);
+    --hairline: rgba(255, 255, 255, .1);
+    --hover: rgba(255, 255, 255, .06);
+    --accent: #0d99ff; --accent-hover: #007be5; --accent-track: #164866;
     --ok: #14ae5c; --err: #f24822;
-    --fg: #ececec; --dim: #8c8c8c; --dimmer: #5e5e5e;
-    --line: rgba(255, 255, 255, .08);
-    --hover: rgba(255, 255, 255, .05);
+    --off: #3a3a3a; --off-fg: rgba(255, 255, 255, .3);
     --ease: cubic-bezier(.2, .8, .2, 1);
     --spring: cubic-bezier(.34, 1.56, .64, 1);
-    --row: 24px;
     /* Reference class: Nielsen response-time bands: under ~100 ms reads as instantaneous,
        under ~200 ms still reads as connected to the gesture. t-press sits at the instant end
-       (input lag must never be felt), t-fade at the connected end (state change must be
-       perceivable). Both are free parameters inside the band, not precise derivations. */
+       (input lag must never be felt), t-fade at the connected end. Free parameters inside
+       the band, not precise derivations. */
     --t-fade: 160ms; --t-press: 90ms;
+    /* Row 28px: Figma's own menu/list rows run 24-32px; 28 was picked by rendered verdict
+       (mock review), not arithmetic. */
+    --row: 28px;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; overflow: hidden; background: var(--bg); }
   body {
-    font: 11px/1.4 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-    color: var(--fg); -webkit-font-smoothing: antialiased; user-select: none;
+    font: 11px/1.4 Inter, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    color: var(--ink); -webkit-font-smoothing: antialiased; user-select: none;
     font-variant-numeric: tabular-nums;
   }
+  #app { padding-bottom: var(--pad); }
   button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
   button:focus-visible, [tabindex="0"]:focus-visible {
     outline: 1.5px solid var(--accent); outline-offset: -1.5px;
   }
 
-  /* Single focal point */
-  .bar { display: flex; gap: 8px; padding: var(--pad); }
+  /* Single focal point: the only colored shape in the viewport, owner of all job state. */
+  .bar { padding: var(--pad) var(--pad) 0; }
   #go {
-    position: relative; overflow: hidden; flex: 1; min-width: 0;
+    position: relative; overflow: hidden; width: 100%;
     height: var(--btn); border-radius: 6px; background: var(--accent);
-    color: #fff; font-size: 12px; font-weight: 600; letter-spacing: .02em; text-align: center;
+    color: #fff; font-size: 11px; font-weight: 500; letter-spacing: .01em; text-align: center;
     transition: background-color var(--t-fade) var(--ease), transform .28s var(--spring);
   }
-  #go:active:not(:disabled) { transform: scale(.97); transition-duration: var(--t-fade), var(--t-press); transition-timing-function: var(--ease); }
+  #go:active:not(:disabled) { transform: scale(.98); transition-duration: var(--t-fade), var(--t-press); transition-timing-function: var(--ease); }
   #go:hover:not(:disabled) { background: var(--accent-hover); }
   #go:disabled { background: var(--off); color: var(--off-fg); cursor: default; }
   #go[data-tone="running"] { background: var(--accent-track); cursor: progress; }
@@ -58,73 +66,70 @@
   .label { position: relative; display: block; animation: settle .18s var(--ease); }
   @keyframes settle { from { transform: translateY(-5px); opacity: 0 } }
 
-  /* The mouse-path sibling of Ctrl+V: always present so the feature is discoverable, always
-     monochrome so the focal point is untouched. Content is "+" when idle or "+N" when the
-     canvas selection would actually add N fresh layers: the count is the honest signifier of
-     what the click will do. Fixed width keeps bar geometry static as the count changes. */
-  #add {
-    flex: none; width: 40px; height: var(--btn); border-radius: 6px;
-    font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums;
-    color: var(--fg); background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14);
-    transition: background-color var(--t-fade) var(--ease), border-color var(--t-fade) var(--ease), color var(--t-fade) var(--ease), transform var(--t-press) var(--ease);
+  /* The basket owns its entrance: the add row is the basket's permanent first row, not a
+     sibling of Export. Dormant (dashed, dim) it is the empty-state teaching surface: the
+     row itself says what is missing, the keycap says the keyboard path. Active (solid,
+     lit) it says exactly what a click will collect. Not a disabled button but an
+     aria-disabled one, so the explanatory tooltip still reaches the user. */
+  #addrow {
+    display: flex; align-items: center; gap: 6px; height: var(--row);
+    margin: 6px var(--pad) 0; padding: 0 8px;
+    border-radius: 5px; border: 1px dashed rgba(255, 255, 255, .16);
+    color: var(--ink-3); cursor: default;
+    transition: background-color var(--t-fade) var(--ease), border-color var(--t-fade) var(--ease), color var(--t-fade) var(--ease);
   }
-  #add:hover:not(:disabled) { background: rgba(255, 255, 255, .12); border-color: rgba(255, 255, 255, .26); }
-  #add:active:not(:disabled) { transform: scale(.95); }
-  #add:disabled { color: var(--dimmer); border-color: var(--line); background: transparent; cursor: default; }
-
-  /* Empty state IS the onboarding surface. The keycap treatment renders the shortcut as
-     keyboard furniture rather than prose: a signifier you can read at a glance, not a
-     sentence you must parse. Exists only while the basket is empty; once layers are
-     collected, the user has demonstrably learned the gesture and the ink is withdrawn. */
-  #hint {
-    padding: 2px var(--pad) var(--pad);
-    font-size: 10px; color: var(--dimmer); text-align: center;
+  #addrow .plus { font-size: 13px; line-height: 1; }
+  #addrow .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #addrow.on {
+    border-style: solid; border-color: var(--hairline);
+    background: rgba(255, 255, 255, .04); color: var(--ink); cursor: pointer;
   }
-  #hint[hidden] { display: none; }
+  #addrow.on:hover { background: rgba(255, 255, 255, .09); border-color: rgba(255, 255, 255, .2); }
+  #addrow.on:active { transform: scale(.99); }
   kbd {
-    font: 600 9px/1 ui-monospace, "Cascadia Mono", Consolas, monospace;
-    color: var(--dim); padding: 2.5px 4px; margin: 0 1px;
-    border: 1px solid rgba(255, 255, 255, .14); border-bottom-width: 2px; border-radius: 3px;
-    background: rgba(255, 255, 255, .04);
+    font: 500 9px/1 inherit; letter-spacing: .02em;
+    color: var(--ink-3); padding: 3px 5px;
+    border: 1px solid rgba(255, 255, 255, .12); border-bottom-width: 2px; border-radius: 3px;
   }
 
   /* Export basket */
-  #basket { padding: 0 var(--pad) var(--pad); animation: settle .18s var(--ease); }
+  #basket { margin-top: 6px; animation: settle .18s var(--ease); }
   #basket[hidden] { display: none; }
   .subhead {
-    display: flex; align-items: center; height: var(--row);
-    border-bottom: 1px solid var(--line); margin-bottom: 2px;
-    font-size: 10px; color: var(--dim);
+    display: flex; align-items: baseline; padding: 2px calc(var(--pad) + 2px) 4px;
+    font-size: 10px; color: var(--ink-2);
+    border-bottom: 1px solid var(--hairline); margin: 0 var(--pad) 2px;
   }
   .clear {
-    margin-left: auto; color: var(--dimmer); font-size: 10px;
-    padding: 2px 6px; border-radius: 3px; transition: color var(--t-fade) var(--ease), background-color var(--t-fade) var(--ease);
+    margin-left: auto; color: var(--ink-3); font-size: 10px;
+    padding: 1px 4px; border-radius: 3px; transition: color var(--t-fade) var(--ease), background-color var(--t-fade) var(--ease);
   }
-  .clear:hover { color: var(--fg); background: var(--hover); }
+  .clear:hover { color: var(--ink); background: var(--hover); }
 
-  .list-scroll { max-height: calc(var(--row) * 5.5); overflow-y: auto; overscroll-behavior: contain; }
+  .list-scroll { max-height: calc(var(--row) * 5.5); overflow-y: auto; overscroll-behavior: contain; padding: 0 calc(var(--pad) - 6px); }
   .list-scroll.more { -webkit-mask-image: linear-gradient(#000 calc(100% - var(--row)), transparent); }
   .list-scroll::-webkit-scrollbar { width: 4px; }
   .list-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .1); border-radius: 2px; }
 
   .brow {
-    display: flex; align-items: center; gap: 8px; height: var(--row); padding: 0 6px;
-    border-radius: 4px; font-size: 11.5px;
+    display: flex; align-items: center; gap: 6px; height: var(--row); padding: 0 6px;
+    border-radius: 5px;
     transition: background-color .12s var(--ease), opacity var(--t-fade) var(--ease), transform var(--t-fade) var(--ease);
   }
   .brow:hover { background: var(--hover); }
-  .brow .nm { flex: none; max-width: 58%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
-  .brow .pgn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dimmer); font-size: 10px; text-align: right; }
-  /* The x is the sole removal control, so its hit target must be real: full row height plus
-     horizontal padding makes it ~30x24px, not the glyph's own 8px. Row clicks do not remove
-     (accidental loss has no undo); only the x and keyboard do. */
+  .brow .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .brow .pgn { flex: none; max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: 10px; }
+  /* The minus is the sole removal control and it is always visible: removal must be
+     discoverable without a hover treasure hunt, but quiet enough (7% white block) not to
+     compete with anything. 20x20px block inside a 28px row. Row clicks do not remove:
+     accidental loss has no undo. */
   .brow .x {
-    align-self: stretch; display: flex; align-items: center; padding: 0 9px; margin-right: -6px;
-    border-radius: 4px; opacity: 0; color: var(--dim); font-size: 13px; line-height: 1; cursor: pointer;
-    transition: opacity var(--t-fade) var(--ease), color var(--t-fade) var(--ease), background-color var(--t-fade) var(--ease);
+    flex: none; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center;
+    border-radius: 4px; color: var(--ink-2); font-size: 13px; line-height: 1; cursor: pointer;
+    background: rgba(255, 255, 255, .07);
+    transition: color var(--t-fade) var(--ease), background-color var(--t-fade) var(--ease);
   }
-  .brow:hover .x { opacity: 1; }
-  .brow .x:hover { color: #fff; background: rgba(255, 255, 255, .1); }
+  .brow .x:hover { color: #fff; background: rgba(255, 255, 255, .18); }
   .brow.removing { opacity: 0; transform: translateX(6px); }
 
   @media (prefers-reduced-motion: reduce) {
@@ -135,9 +140,10 @@
 <div id="app">
   <div class="bar">
     <button id="go" data-tone="idle"><span class="fill" id="fill"></span><span class="label" id="label">Export</span></button>
-    <button id="add" disabled aria-label="Add selected layers">+</button>
   </div>
-  <div id="hint"></div>
+  <div id="addrow" role="button" aria-disabled="true" tabindex="0">
+    <span class="plus">+</span><span class="txt" id="addtxt"></span><kbd id="addkbd"></kbd>
+  </div>
   <div id="basket" hidden>
     <div class="subhead"><span id="bcount"></span><button class="clear" id="bclear">Clear</button></div>
     <div class="list-scroll" id="brows"></div>
