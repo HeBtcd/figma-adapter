@@ -2,150 +2,481 @@
 <meta charset="utf-8">
 <style>
   :root {
-    /* Figma-native panel language: the plugin should read as part of the host, not as a
-       web demo inside it. Tokens track Figma's own dark UI: 11px type, hairline borders
-       at 10% white, text at 90/45/28% white, brand blue #0d99ff. */
+    /* Figma native dark tokens */
     --bg: #2c2c2c;
-    --ink: rgba(255, 255, 255, .9);
-    --ink-2: rgba(255, 255, 255, .45);
-    --ink-3: rgba(255, 255, 255, .28);
-    --hairline: rgba(255, 255, 255, .1);
-    --hover: rgba(255, 255, 255, .06);
-    --accent: #0d99ff; --accent-hover: #007be5; --accent-track: #164866;
-    --ok: #14ae5c; --err: #f24822;
-    --off: #3a3a3a; --off-fg: rgba(255, 255, 255, .3);
-    --ease: cubic-bezier(.2, .8, .2, 1);
-    --spring: cubic-bezier(.34, 1.56, .64, 1);
-    /* Reference class: Nielsen response-time bands: under ~100 ms reads as instantaneous,
-       under ~200 ms still reads as connected to the gesture. t-press sits at the instant end
-       (input lag must never be felt), t-fade at the connected end. Free parameters inside
-       the band, not precise derivations. */
-    --t-fade: 160ms; --t-press: 90ms;
+    --surface: rgba(255, 255, 255, .04);
+    --surface-hover: rgba(255, 255, 255, .075);
+    --ink: rgba(255, 255, 255, .92);
+    --ink-2: rgba(255, 255, 255, .52);
+    --ink-3: rgba(255, 255, 255, .30);
+    --hairline: rgba(255, 255, 255, .09);
+    --hairline-strong: rgba(255, 255, 255, .16);
+
+    --accent: #0d99ff;
+    --accent-hover: #007be5;
+    --accent-press: #0066c2;
+    --accent-track: #143d59;
+    --ok: #14ae5c;
+    --err: #f24822;
+    --off: #383838;
+    --off-fg: rgba(255, 255, 255, .28);
+
+    /* Disney-inspired timing curves for compact UI:
+       - snappy settle: high damping, crisp arrival
+       - subtle squash/overshoot: restrained for 30px controls */
+    --ease-out: cubic-bezier(.16, 1, .3, 1);
+    --ease-io: cubic-bezier(.25, .8, .25, 1);
+    --spring-subtle: cubic-bezier(.22, 1.28, .36, 1);
+
+    /* Reference class: Nielsen response-time bands: under ~100 ms reads as instantaneous
+       (t-instant, press feedback), under ~200 ms reads as connected to the gesture
+       (t-fast), t-mid for larger spatial transitions. Free parameters inside the bands. */
+    --t-instant: 80ms;
+    --t-fast: 140ms;
+    --t-mid: 220ms;
+
     /* Row 28px: Figma's own menu/list rows run 24-32px; 28 was picked by rendered verdict
        (mock review), not arithmetic. */
     --row: 28px;
   }
+
   * { box-sizing: border-box; }
-  html, body { margin: 0; overflow: hidden; background: var(--bg); }
+
+  html, body {
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
   body {
-    font: 11px/1.4 Inter, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-    color: var(--ink); -webkit-font-smoothing: antialiased; user-select: none;
+    font: 11px/1.35 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
     font-variant-numeric: tabular-nums;
   }
-  #app { padding-bottom: var(--pad); }
-  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-  button:focus-visible, [tabindex="0"]:focus-visible {
-    outline: 1.5px solid var(--accent); outline-offset: -1.5px;
+
+  /* Single spacing source of truth: uniform pad plus uniform gap. No per-component
+     margin patchwork. */
+  #app {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: var(--pad);
   }
 
-  /* Single focal point: the only colored shape in the viewport, owner of all job state. */
-  .bar { padding: var(--pad) var(--pad) 0; }
-  #go {
-    position: relative; overflow: hidden; width: 100%;
-    height: var(--btn); border-radius: 6px; background: var(--accent);
-    color: #fff; font-size: 11px; font-weight: 500; letter-spacing: .01em; text-align: center;
-    transition: background-color var(--t-fade) var(--ease), transform .28s var(--spring);
+  button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
   }
-  #go:active:not(:disabled) { transform: scale(.98); transition-duration: var(--t-fade), var(--t-press); transition-timing-function: var(--ease); }
-  #go:hover:not(:disabled) { background: var(--accent-hover); }
-  #go:disabled { background: var(--off); color: var(--off-fg); cursor: default; }
-  #go[data-tone="running"] { background: var(--accent-track); cursor: progress; }
-  #go[data-tone="saved"] { background: var(--ok); cursor: default; animation: pop .42s var(--ease); }
-  #go[data-tone="failed"] { background: var(--err); animation: nudge .36s var(--ease); }
-  @keyframes pop { 35% { transform: scale(1.025, .94) } 65% { transform: scale(.995, 1.02) } }
-  @keyframes nudge { 20% { transform: translateX(-3px) } 40% { transform: translateX(3px) } 60% { transform: translateX(-2px) } 80% { transform: translateX(1px) } }
+
+  button:focus-visible,
+  [tabindex="0"]:focus-visible {
+    outline: 1.5px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* Single focal point: the primary CTA owns all color and all job state. */
+  #go {
+    position: relative;
+    overflow: hidden;
+    width: 100%;
+    height: var(--btn);
+    border-radius: 6px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: .005em;
+    text-align: center;
+    transform-origin: center bottom;
+    transition:
+      background-color var(--t-fast) var(--ease-io),
+      color var(--t-fast) var(--ease-io),
+      transform var(--t-mid) var(--spring-subtle);
+  }
+
+  #go:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+
+  /* Squash and stretch on press: non-uniform deformation anchored at the bottom edge,
+     not a uniform shrink. */
+  #go:active:not(:disabled) {
+    background: var(--accent-press);
+    transform: scaleX(1.012) scaleY(.95);
+    transition-duration: var(--t-instant);
+    transition-timing-function: var(--ease-out);
+  }
+
+  #go:disabled {
+    background: var(--off);
+    color: var(--off-fg);
+    cursor: default;
+    transform: none;
+  }
+
+  #go[data-tone="running"] {
+    background: var(--accent-track);
+    color: rgba(255, 255, 255, .95);
+    cursor: progress;
+  }
+
+  #go[data-tone="saved"] {
+    background: var(--ok);
+    color: #fff;
+    cursor: default;
+    animation: confirmSquash .36s var(--spring-subtle);
+  }
+
+  #go[data-tone="failed"] {
+    background: var(--err);
+    color: #fff;
+    animation: errorShake .32s var(--ease-out);
+  }
+
+  @keyframes confirmSquash {
+    0%   { transform: scaleX(1.015) scaleY(.94); }
+    55%  { transform: scaleX(.994) scaleY(1.025); }
+    100% { transform: scale(1); }
+  }
+
+  @keyframes errorShake {
+    0%, 100% { transform: translateX(0); }
+    22% { transform: translateX(-3px); }
+    46% { transform: translateX(3px); }
+    70% { transform: translateX(-2px); }
+    88% { transform: translateX(1px); }
+  }
 
   .fill {
-    position: absolute; left: 0; top: 0; bottom: 0; width: 0;
-    background: var(--accent); transition: width .18s linear;
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 0;
+    background: rgba(13, 153, 255, .55);
+    transition: width 160ms linear;
+    pointer-events: none;
   }
-  #go:not([data-tone="running"]) .fill { width: 0 !important; transition: none; }
-  .fill.sweep { width: 30%; animation: sweep 1s var(--ease) infinite; }
-  @keyframes sweep { from { left: -30% } to { left: 100% } }
 
-  .label { position: relative; display: block; animation: settle .18s var(--ease); }
-  @keyframes settle { from { transform: translateY(-5px); opacity: 0 } }
+  #go:not([data-tone="running"]) .fill {
+    width: 0 !important;
+    transition: none;
+  }
 
-  /* The basket owns its entrance: the add row is the basket's permanent first row, not a
-     sibling of Export. Dormant (dashed, dim) it is the empty-state teaching surface: the
-     row itself says what is missing, the keycap says the keyboard path. Active (solid,
-     lit) it says exactly what a click will collect. Not a disabled button but an
-     aria-disabled one, so the explanatory tooltip still reaches the user. */
+  .fill.sweep {
+    width: 34%;
+    animation: progressSweep 1.05s var(--ease-io) infinite;
+  }
+
+  @keyframes progressSweep {
+    0%   { left: -34%; }
+    100% { left: 100%; }
+  }
+
+  .label {
+    position: relative;
+    z-index: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    animation: labelArrive var(--t-fast) var(--ease-out);
+  }
+
+  @keyframes labelArrive {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  /* The basket owns its entrance: the add row is the basket's permanent first row.
+     Dormant (dashed, dim) it is the empty-state surface; active (solid, lit) it says
+     exactly what a click will collect. */
   #addrow {
-    display: flex; align-items: center; gap: 6px; height: var(--row);
-    margin: 6px var(--pad) 0; padding: 0 8px;
-    border-radius: 5px; border: 1px dashed rgba(255, 255, 255, .16);
-    color: var(--ink-3); cursor: default;
-    transition: background-color var(--t-fade) var(--ease), border-color var(--t-fade) var(--ease), color var(--t-fade) var(--ease);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: var(--row);
+    padding: 0 8px;
+    border-radius: 5px;
+    border: 1px dashed var(--hairline);
+    color: var(--ink-3);
+    cursor: default;
+    transition:
+      background-color var(--t-fast) var(--ease-out),
+      border-color var(--t-fast) var(--ease-out),
+      color var(--t-fast) var(--ease-out),
+      transform var(--t-fast) var(--ease-out);
   }
-  #addrow .plus { font-size: 13px; line-height: 1; }
-  #addrow .txt { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  #addrow .plus {
+    flex: none;
+    width: 12px;
+    text-align: center;
+    font-size: 13px;
+    font-weight: 400;
+    line-height: 1;
+    color: var(--ink-3);
+    transition: transform var(--t-fast) var(--spring-subtle), color var(--t-fast) var(--ease-out);
+  }
+
+  #addrow .txt {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   #addrow.on {
-    border-style: solid; border-color: var(--hairline);
-    background: rgba(255, 255, 255, .04); color: var(--ink); cursor: pointer;
+    border-style: solid;
+    border-color: var(--hairline);
+    background: var(--surface);
+    color: var(--ink);
+    cursor: pointer;
   }
-  #addrow.on:hover { background: rgba(255, 255, 255, .09); border-color: rgba(255, 255, 255, .2); }
-  #addrow.on:active { transform: scale(.99); }
+
+  #addrow.on .plus {
+    color: var(--ink-2);
+  }
+
+  #addrow.on:hover {
+    background: var(--surface-hover);
+    border-color: var(--hairline-strong);
+  }
+
+  #addrow.on:hover .plus {
+    color: var(--ink);
+    transform: scale(1.12);
+  }
+
+  #addrow.on:active {
+    transform: scale(.99);
+    transition-duration: var(--t-instant);
+  }
+
+  /* Progressive disclosure on the keycap itself: the keyboard path is power-user ink,
+     revealed on hover/focus or while the row is active, never competing with the row's
+     own label. The mouse path is the primary taught gesture; Ctrl+V is the accelerator. */
   kbd {
-    font: 500 9px/1 inherit; letter-spacing: .02em;
-    color: var(--ink-3); padding: 3px 5px;
-    border: 1px solid rgba(255, 255, 255, .12); border-bottom-width: 2px; border-radius: 3px;
+    flex: none;
+    opacity: 0;
+    transform: translateX(3px);
+    font: 500 9px/1 inherit;
+    letter-spacing: .02em;
+    color: var(--ink-3);
+    padding: 2px 4px;
+    border: 1px solid var(--hairline);
+    border-radius: 3px;
+    transition: opacity var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+  }
+
+  #addrow:hover kbd,
+  #addrow:focus-visible kbd,
+  #addrow.on kbd {
+    opacity: .85;
+    transform: translateX(0);
   }
 
   /* Export basket */
-  #basket { margin-top: 6px; animation: settle .18s var(--ease); }
-  #basket[hidden] { display: none; }
-  .subhead {
-    display: flex; align-items: baseline; padding: 2px calc(var(--pad) + 2px) 4px;
-    font-size: 10px; color: var(--ink-2);
-    border-bottom: 1px solid var(--hairline); margin: 0 var(--pad) 2px;
+  #basket {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--hairline);
+    animation: basketOpen var(--t-mid) var(--ease-out);
   }
-  .clear {
-    margin-left: auto; color: var(--ink-3); font-size: 10px;
-    padding: 1px 4px; border-radius: 3px; transition: color var(--t-fade) var(--ease), background-color var(--t-fade) var(--ease);
-  }
-  .clear:hover { color: var(--ink); background: var(--hover); }
 
-  .list-scroll { max-height: calc(var(--row) * 5.5); overflow-y: auto; overscroll-behavior: contain; padding: 0 calc(var(--pad) - 6px); }
-  .list-scroll.more { -webkit-mask-image: linear-gradient(#000 calc(100% - var(--row)), transparent); }
-  .list-scroll::-webkit-scrollbar { width: 4px; }
-  .list-scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .1); border-radius: 2px; }
+  #basket[hidden] {
+    display: none;
+  }
+
+  @keyframes basketOpen {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .subhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    height: 20px;
+    padding: 0 2px;
+    font-size: 10px;
+    color: var(--ink-2);
+  }
+
+  .clear {
+    color: var(--ink-3);
+    font-size: 10px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    transition:
+      color var(--t-fast) var(--ease-out),
+      background-color var(--t-fast) var(--ease-out);
+  }
+
+  .clear:hover {
+    color: var(--ink);
+    background: var(--surface-hover);
+  }
+
+  .list-scroll {
+    max-height: calc(var(--row) * 5.5);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .list-scroll.more {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%);
+  }
+
+  .list-scroll::-webkit-scrollbar {
+    width: 4px;
+  }
+
+  .list-scroll::-webkit-scrollbar-thumb {
+    background: rgba(255, 255, 255, .12);
+    border-radius: 999px;
+  }
 
   .brow {
-    display: flex; align-items: center; gap: 6px; height: var(--row); padding: 0 6px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: var(--row);
+    padding: 0 4px 0 8px;
     border-radius: 5px;
-    transition: background-color .12s var(--ease), opacity var(--t-fade) var(--ease), transform var(--t-fade) var(--ease);
+    animation: rowIn var(--t-fast) var(--ease-out) both;
+    transition:
+      background-color var(--t-instant) var(--ease-out),
+      opacity var(--t-fast) var(--ease-out),
+      transform var(--t-fast) var(--ease-out);
   }
-  .brow:hover { background: var(--hover); }
-  .brow .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .brow .pgn { flex: none; max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-3); font-size: 10px; }
-  /* The minus is the sole removal control and it is always visible: removal must be
-     discoverable without a hover treasure hunt, but quiet enough (7% white block) not to
-     compete with anything. 20x20px block inside a 28px row. Row clicks do not remove:
+
+  @keyframes rowIn {
+    from {
+      opacity: 0;
+      transform: translateX(-4px);
+    }
+    to {
+      opacity: 1;
+      transform: translateX(0);
+    }
+  }
+
+  .brow:hover {
+    background: var(--surface);
+  }
+
+  .brow .nm {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+  }
+
+  /* Secondary metadata stays quiet so layer names stay primary */
+  .brow .pgn {
+    flex: 0 1 28%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-3);
+    font-size: 10px;
+    text-align: right;
+  }
+
+  /* Ghost-until-hover removal: the x is a real 20x20 button hit target at all times,
+     but visually quiet until the row is hovered or focused. Row clicks never remove:
      accidental loss has no undo. */
   .brow .x {
-    flex: none; width: 20px; height: 20px; display: flex; align-items: center; justify-content: center;
-    border-radius: 4px; color: var(--ink-2); font-size: 13px; line-height: 1; cursor: pointer;
-    background: rgba(255, 255, 255, .07);
-    transition: color var(--t-fade) var(--ease), background-color var(--t-fade) var(--ease);
+    flex: none;
+    width: 20px;
+    height: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 4px;
+    color: var(--ink-3);
+    font-size: 13px;
+    line-height: 1;
+    opacity: .55;
+    transition:
+      opacity var(--t-fast) var(--ease-out),
+      color var(--t-fast) var(--ease-out),
+      background-color var(--t-fast) var(--ease-out),
+      transform var(--t-instant) var(--ease-out);
   }
-  .brow .x:hover { color: #fff; background: rgba(255, 255, 255, .18); }
-  .brow.removing { opacity: 0; transform: translateX(6px); }
+
+  .brow:hover .x,
+  .brow:focus-within .x {
+    opacity: 1;
+    color: var(--ink-2);
+  }
+
+  .brow .x:hover {
+    color: var(--ink);
+    background: var(--surface-hover);
+  }
+
+  .brow .x:active {
+    transform: scale(.9);
+  }
+
+  .brow.removing {
+    opacity: 0;
+    transform: translateX(6px);
+    pointer-events: none;
+  }
 
   @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation: none !important; transition: none !important; }
+    *, *::before, *::after {
+      animation: none !important;
+      transition: none !important;
+    }
   }
 </style>
 
 <div id="app">
-  <div class="bar">
-    <button id="go" data-tone="idle"><span class="fill" id="fill"></span><span class="label" id="label">Export</span></button>
-  </div>
+  <button id="go" data-tone="idle">
+    <span class="fill" id="fill"></span>
+    <span class="label" id="label">Export</span>
+  </button>
+
   <div id="addrow" role="button" aria-disabled="true" tabindex="0">
-    <span class="plus">+</span><span class="txt" id="addtxt"></span><kbd id="addkbd"></kbd>
+    <span class="plus">+</span>
+    <span class="txt" id="addtxt"></span>
+    <kbd id="addkbd"></kbd>
   </div>
+
   <div id="basket" hidden>
-    <div class="subhead"><span id="bcount"></span><button class="clear" id="bclear">Clear</button></div>
+    <div class="subhead">
+      <span id="bcount"></span>
+      <button class="clear" id="bclear" type="button">Clear</button>
+    </div>
     <div class="list-scroll" id="brows"></div>
   </div>
 </div>
