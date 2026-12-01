@@ -2,9 +2,6 @@
 <meta charset="utf-8">
 <style>
   :root {
-    /* Colors are not ours to choose: figma.showUI(themeColors: true) injects the host's own
-       --figma-color-* tokens, so the panel tracks the user's light/dark theme exactly.
-       Fallbacks after the comma serve only the off-host preview harness. */
     --bg: var(--figma-color-bg, #2c2c2c);
     --bg-hover: var(--figma-color-bg-hover, rgba(255, 255, 255, .06));
     --bg-pressed: var(--figma-color-bg-pressed, rgba(255, 255, 255, .10));
@@ -15,8 +12,7 @@
     --hairline: var(--figma-color-border, rgba(255, 255, 255, .08));
 
     --accent: var(--figma-color-bg-brand, #0d99ff);
-    /* Native truth from the token table: -pressed equals -hover. The press is carried by
-       squash deformation, not a third color — that shade was never Figma's. */
+    
     --accent-hover: var(--figma-color-bg-brand-hover, #007be5);
     --accent-track: var(--figma-color-bg-brand-secondary, #143d59);
     --on-brand: var(--figma-color-text-onbrand, #fff);
@@ -27,27 +23,19 @@
     --off: var(--figma-color-bg-disabled, #383838);
     --off-fg: var(--figma-color-text-disabled, rgba(255, 255, 255, .28));
 
-    /* Motion has no tokens anywhere; these stay documented free parameters.
-       Reference class: Nielsen response-time bands — under ~100 ms reads as instantaneous
-       (t-instant, press feedback), under ~200 ms reads as connected to the gesture
-       (t-fast), t-mid for larger spatial transitions. */
+    
     --ease-out: cubic-bezier(.2, .9, .3, 1);
     --ease-in: cubic-bezier(.4, 0, 1, 1);
     --spring: cubic-bezier(.22, 1.25, .36, 1);
     --t-instant: 75ms;
     --t-fast: 150ms;
     --t-mid: 220ms;
-
-    /* Sizes, reference class @create-figma-plugin/ui v4 source (the de-facto reverse
-       engineering of the editor UI): control height space-24, radius tokens 2/4/6/12,
-       font 11px/line-height 16/weight regular. pad-x 12 = space-small, the panel inset.
-       row 28 remains a free parameter — no native list-row component is replicated. */
+    
     --row: 28px;
     --font-native: 11px/16px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
   }
 
   * { box-sizing: border-box; }
-
   html, body {
     margin: 0;
     overflow: hidden;
@@ -62,10 +50,7 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* One column of rows, one grammar: every row's text starts at pad-x and every row's
-     trailing action ends at width minus pad-x. The action column is a constant of the
-     layout across all states — the selbar's plus and a data row's minus occupy the exact
-     same slot. No zone invents its own alignment. */
+  
   #app {
     display: flex;
     flex-direction: column;
@@ -79,14 +64,13 @@
     padding: 0;
     cursor: pointer;
   }
-
   button:focus-visible,
   [tabindex="0"]:focus-visible {
     outline: 1.5px solid var(--selected-border);
     outline-offset: -1.5px;
   }
 
-  /* Progressive disclosure: grid-rows fold animates open/closed without JS measurement */
+  
   .fold {
     display: grid;
     grid-template-rows: 0fr;
@@ -101,12 +85,11 @@
   }
   .fold > .fold-inner {
     overflow: hidden;
-    /* grid rows collapse to 0fr only if the item may shrink below its content height */
+    
     min-height: 0;
   }
 
-  /* Trailing action slot: one position, one size, every row. Quiet until its row is
-     hovered or focused, never absent — the slot geometry never shifts. */
+  
   .act {
     flex: none;
     width: 24px;
@@ -121,10 +104,7 @@
       opacity var(--t-fast) var(--ease-out),
       transform var(--t-instant) var(--ease-out);
   }
-
-  /* The contextual selection row: unfolds only while the canvas selection carries fresh
-     nodes. Text states the object, the trailing plus is the verb; the whole row is the
-     hit area. The section fill marks it as the action row among data rows. */
+  
   #selbar {
     display: flex;
     align-items: center;
@@ -149,8 +129,7 @@
   #selbar .act { color: var(--icon-brand); }
   #selbar:hover .act { transform: scale(1.1); }
 
-  /* Basket rows: the only data the panel owns. Name is the data, page is the
-     disambiguator (the basket exists for cross-page collection), minus corrects. */
+  
   .list-scroll {
     max-height: calc(var(--row) * 5.5);
     overflow-y: auto;
@@ -219,12 +198,12 @@
     pointer-events: none;
   }
 
-  /* Footer: single focal point, the only colored shape in any state */
+  
   .foot {
     padding: 8px var(--pad-x) 12px;
     border-top: 1px solid var(--hairline);
   }
-  /* Seamless when nothing is open above the footer */
+  
   #app.compact .foot {
     border-top-color: transparent;
     padding-top: 2px;
@@ -333,6 +312,6 @@
 </div>
 
 <script>
-/*__LIB__*/
-/*__APP__*/
+__LIB__
+__APP__
 </script>

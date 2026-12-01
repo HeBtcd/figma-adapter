@@ -19,6 +19,9 @@
     "node": ">=22.15"
   },
   "type": "module",
+  "scripts": {
+    "test": "node --test translator/e2e.test.mjs"
+  },
   "devDependencies": {},
   "dependencies": {
     "@figit/fig-kiwi": "0.2.0",

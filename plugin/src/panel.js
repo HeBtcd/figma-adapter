@@ -1,13 +1,4 @@
 
-// Geometry provenance, audited against primary sources 2026-12:
-// - width 280: free parameter. Plugin windows are floating, not sidebar panels; no native
-//   width standard exists anywhere. (320 before it was equally untraceable legacy.)
-// - pad 12: reference class @create-figma-plugin/ui v4 — space-small 12px, the panel inset.
-// - btn 24: reference class ibid. — primary button height is var(--space-24) = 24px.
-//   30/32 have no provenance anywhere in Figma's panel UI; those were web-thinking sizes.
-// HEIGHT is derived, not free: the compact state is the footer alone — padding-top 2 +
-// btn + padding-bottom pad + border-top 1 (all CSS facts). The export button is the only
-// constant of the interface; everything else unfolds above it.
 export const FRAME = {
   width: 280,
   pad: 12,
