@@ -1,6 +1,6 @@
 # figma-adapter
 
-Figma-side plugin exporter and `.fig`/design JSON translator for the roundtrip pipeline.
+Node.js and Figma Plugin API exporter and `.fig`-to-design JSON translator for deterministic UI document extraction and instance resolution.
 
 ## Layout
 
