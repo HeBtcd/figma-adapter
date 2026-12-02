@@ -21,3 +21,10 @@ Node.js and Figma Plugin API exporter and `.fig`-to-design JSON translator for d
 ## Verification
 
 - `node --test translator/e2e.test.mjs`: rebuilds `plugin/code.js` (`node --check`), runs `translator/fig2design.mjs` -> `translator/resolve.mjs` CLI against `translator/fixtures/example.fig`, checks deterministic output parity with `translator/translator.bundle.mjs`, and verifies nonzero exit on invalid paths.
+
+## Restore & CUI Codec (`restore/`)
+
+- `restore/cui.mjs`: lossless bidirectional lifting/lowering between `design.json` and canonical `cui/1` (`liftDesignToCui`, `lowerCuiToDesign`, `parseCuiDoc`).
+- `restore/export-bundle.mjs` & `restore/restore-bundle.mjs`: read-only component bundle export (`needsRaster=false` via sibling `plugin/src/export-doc.mjs`) and offline bundle loading (`loadRestoreBundle`).
+- `restore/design-import-plan.mjs`, `restore/bundle-deps.mjs`, `restore/import-design.{mjs,job.js}`, `restore/node-builder.browser.js`: dependency-toposorted reconstruction (`orderBundleBuildGraph`) and Plugin API writeback into writable copy targets (`push` / `createRestorePlan`).
+- `restore/runtime.mjs`: resolves sibling `../figma-headless` or `FIGMA_HEADLESS_ROOT` lazily for live export/restore commands.
