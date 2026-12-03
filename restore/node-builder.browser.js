@@ -1,5 +1,3 @@
-// Generic browser-side Figma Plugin API node reconstruction runtime (Contract A).
-// Plain browser JS only: no imports, no fs, no network.
 globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options = {}) {
   const mark = typeof options.mark === 'function' ? options.mark : (node) => node;
   const notes = Array.isArray(options.notes) ? options.notes : [];
@@ -8,7 +6,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     stats[key] = (Number(stats[key]) || 0) + 1;
   };
 
-  // Base64 decoder without assuming browser atob for binary byte fidelity
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const decodeBase64 = (b64) => {
     const clean = String(b64 || '').replace(/[^A-Za-z0-9+/=]/g, '');
@@ -258,8 +255,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
         const ix = Math.max(0, Math.min(boxes[i].r, boxes[j].r) - Math.max(boxes[i].x, boxes[j].x));
         const iy = Math.max(0, Math.min(boxes[i].b, boxes[j].b) - Math.max(boxes[i].y, boxes[j].y));
         if (ix > 1 && iy > 1) {
-          // Only mark a child ABSOLUTE when it is a container-sized backdrop layer,
-          // so normal flow siblings with approximate/touching bounds remain in flow.
           const iIsBackdrop = parentW > 1 && boxes[i].w >= parentW * 0.85 && boxes[i].h >= parentH * 0.85;
           const jIsBackdrop = parentW > 1 && boxes[j].w >= parentW * 0.85 && boxes[j].h >= parentH * 0.85;
           if (iIsBackdrop && !jIsBackdrop) absIndices.add(i);
@@ -313,8 +308,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     }
   };
 
-  // InstanceNode exposes resize() rather than resizeWithoutConstraints(), so probe both instead of
-  // silently dropping the size when one API is unavailable.
   const resizeNode = (node, width, height) => {
     const w = Math.max(0.01, Number(width));
     const h = Math.max(0.01, Number(height));
@@ -329,8 +322,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     return false;
   };
 
-  // Resizing an INSTANCE only changes its box; nested layers keep master-space sizes. Use the
-  // uniform scale factor when the target is a proportional blit of the master, else fall back.
   const fitInstanceToSize = (inst, width, height) => {
     const w = Math.max(0.01, Number(width));
     const h = Math.max(0.01, Number(height));
@@ -350,8 +341,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     return resizeNode(inst, w, h);
   };
 
-  // Vector geometry from an export is authored in the master's coordinate space; resizing a
-  // vector-like layer does not rescale its path data, so scale painted paths explicitly.
   const PATH_ARGS = 'MLHVCSQTAZ';
   const scalePathData = (data, sx, sy) => {
     let cmd = '';
@@ -424,8 +413,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     return scaled;
   };
 
-  // Index master descendants by spec id AND exported overrideKey: plugin exports address
-  // instance sublayers by the master's birth id (overrideKey), which may differ from its node id.
   const guidKey = (g) => (g && typeof g === 'object' ? `${g.sessionID}:${g.localID}` : null);
 
   const recordMasterChildPaths = (specNode, pathPrefix, mapOut) => {
@@ -455,8 +442,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     return null;
   };
 
-  // Walk a multi-level guidPath: each guid addresses a sublayer of the master of the
-  // instance reached so far (the outer instance first, then nested instances).
   const resolveChildByGuidPath = (inst, guidPath, rootMasterId, ctx, swappedMasters) => {
     const guids = guidPath?.guids ?? [];
     if (guids.length === 0) return null;
@@ -495,8 +480,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     const overrides = spec.symbolData?.symbolOverrides;
     if (!Array.isArray(overrides) || overrides.length === 0) return;
     const swappedMasters = new Map();
-    // Overrides are applied top-down: rescaling an ancestor already carries its descendants to the
-    // exported size, so a descendant size that is a proportional consequence must not be re-applied.
     for (const ov of overrides) {
       const target = resolveChildByGuidPath(inst, ov.guidPath, spec.componentId, ctx, swappedMasters);
       if (!target) {
@@ -541,7 +524,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       }
       const vectorLike = ['VECTOR', 'BOOLEAN_OPERATION', 'STAR', 'POLYGON', 'REGULAR_POLYGON', 'LINE'].includes(String(target.type));
       if (vectorLike && Array.isArray(ov.fillGeometry) && ov.fillGeometry.length > 0) {
-        // Export carries the override geometry in instance space: apply it directly.
         try {
           target.vectorPaths = ov.fillGeometry.map((g) => ({
             windingRule: g.windingRule === 'ODD' || g.windingRule === 'EVENODD' ? 'EVENODD' : 'NONZERO',
@@ -552,8 +534,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       }
       if (typeof ov.visible === 'boolean') target.visible = ov.visible;
       if (typeof ov.opacity === 'number' && 'opacity' in target) target.opacity = ov.opacity;
-      // Stroke width is exported in the instance's own (already scaled) space, so it must be
-      // applied after the resize/rescale above; setting it first lets the scale multiply it.
       if (typeof ov.strokeWeight === 'number' && 'strokeWeight' in target) {
         try { target.strokeWeight = ov.strokeWeight; } catch {}
       }
@@ -651,8 +631,6 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       if (spec.stackMode) {
         applyStackLayout(comp, spec, childNodes, childSpecs);
       }
-      // Auto-layout sizing modes are authoritative and would otherwise collapse an exported
-      // container back to its hugs content, so re-assert the exported box after layout is on.
       if (spec.size) {
         if (spec.stackMode && spec.stackPrimarySizing) {
           try { comp.primaryAxisSizingMode = spec.stackPrimarySizing === 'FIXED' ? 'FIXED' : 'AUTO'; } catch {}

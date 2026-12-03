@@ -79,14 +79,6 @@ function writeJson(filePath, value) {
   writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 }
 
-/**
- * Push a component-restore-bundle/1 directory into a writable Figma target copy
- * (or "new") via the Figma Plugin API restorer, writing readback and preview evidence.
- *
- * options.onRestored({ pipe, evalOrThrow, evidence }) runs inside the same figma lock and
- * the same open document after a successful restore, so callers can read the restored nodes
- * back without reopening the file. Its return value is returned as hookResult.
- */
 export async function push(options) {
   if (!options || typeof options !== 'object') {
     throw new Error('push: options object is required');

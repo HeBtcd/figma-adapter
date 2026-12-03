@@ -1,5 +1,3 @@
-// Generic Figma Plugin API restorer for component-design-restore-plan/1 (produced from
-// figma-adapter design.json + images/). Plain browser JS only: no imports, no fs, no network.
 globalThis.__rtJob = async function (figma) {
   for (let i = 0; i < 60; i++) {
     try { figma.root.children; break; } catch (e) { await new Promise((r) => setTimeout(r, 1000)); }
@@ -63,7 +61,6 @@ globalThis.__rtJob = async function (figma) {
     figma.currentPage = targetPage;
   }
 
-  // Idempotent cleanup: collect all roots BEFORE removing so child.parent is never read on removed nodes.
   const marked = targetPage.findAll((n) => markValue(n) !== '');
   const markedIds = new Set(marked.map((n) => n.id));
   const hasMarkedAncestor = (node) => {
@@ -88,7 +85,6 @@ globalThis.__rtJob = async function (figma) {
     if (maxRight > 0) fallbackX = Math.round(maxRight + 400);
   }
 
-  // Font loader with cache and deterministic fallback
   const loadedFonts = new Map();
   const fallbackFontNoteKeys = new Set();
   const ensureFont = async (fontSpec) => {
@@ -220,7 +216,6 @@ globalThis.__rtJob = async function (figma) {
     return pill;
   };
 
-  // Build Root UI Container
   const root = makeUiFrame(targetPage, 'RestoredComponentDirectory', {
     layoutMode: 'VERTICAL',
     padding: 48,
@@ -331,7 +326,6 @@ globalThis.__rtJob = async function (figma) {
       hyperlink: src.url,
     });
 
-    // Restore 0:dependencies FIRST into a dedicated labeled shelf so all instances bind cleanly
     const depShelf = makeUiFrame(sectionFrame, '_Dependencies', {
       layoutMode: 'VERTICAL',
       padding: 16,
@@ -354,7 +348,6 @@ globalThis.__rtJob = async function (figma) {
     });
     await buildDependencies(src.dependencies, depRow, ctx);
 
-    // Showcase Grid (2 columns per source)
     const grid = makeUiFrame(sectionFrame, 'ShowcaseGrid', {
       layoutMode: 'VERTICAL',
       itemSpacing: 20,
@@ -415,7 +408,6 @@ globalThis.__rtJob = async function (figma) {
         builtRoot.x = stagePad;
         builtRoot.y = stagePad;
         await installComponentProperties(builtRoot, rootSpec, ctx, meta.propDefs);
-        // Adjust stage if combineAsVariants changed dimensions slightly
         const finalW = Math.max(360, Math.round((builtRoot.width || rawW) + stagePad * 2));
         const finalH = Math.max(64, Math.round((builtRoot.height || rawH) + stagePad * 2));
         if (Math.abs(stage.width - finalW) > 1 || Math.abs(stage.height - finalH) > 1) {

@@ -458,7 +458,6 @@ test('lowerCuiToDesign honors canonical CUI mutations and synthesizes design.jso
   assert.equal(loweredLabel.size.x, 120);
   assert.deepEqual(loweredLabel.fillPaints[0].color, { r: 0.1, g: 0.2, b: 0.3, a: 1 });
 
-  // Pure hand-authored cui/1 without _wire hints
   const pureCui = {
     schema: 'cui/1',
     name: 'Pure Authoring Doc',
@@ -845,7 +844,6 @@ test('Contract A: node-builder.browser.js builds images, dependencies, nodes, an
   const builtImg = await builder.buildNode(imgSpec, stage, ctx, false);
   assert.equal(builtImg.fills[0].imageHash, 'figma-img-1');
 
-  // Verify import-design.job.js runs cleanly on top of node-builder.browser.js
   const planRes = codec.createRestorePlan({
     schema: codec.RESTORE_BUNDLE_SCHEMA,
     sources: [{
@@ -928,7 +926,6 @@ test('Contract A: symbol overrides resolve multi-level guidPaths via overrideKey
   const builder = sandbox.__figmaCodecBuild(env.figma, { notes, stats: {} });
   const ctx = {};
   const geo = (x, y, w, h) => ({ transform: { m00: 1, m01: 0, m02: x, m10: 0, m11: 1, m12: y }, size: { x: w, y: h } });
-  // Two glyph masters whose vector children carry a birth id (overrideKey) different from their node id.
   const glyphA = { id: '5:1', type: 'SYMBOL', name: 'Glyph=A', ...geo(0, 0, 128, 128), children: [
     { id: '5:2', type: 'ROUNDED_RECTANGLE', name: 'Shape', ...geo(4, 4, 120, 120), overrideKey: { sessionID: 900, localID: 1 } },
   ] };
@@ -942,7 +939,6 @@ test('Contract A: symbol overrides resolve multi-level guidPaths via overrideKey
   ] };
   const stage = env.figma.createFrame();
   await builder.buildDependencies([glyphA, glyphB, button], stage, ctx);
-  // swapComponent in the mock rebuilds children from the new master
   const enableSwap = (node) => {
     if (node.type === 'INSTANCE') {
       node.swapComponent = (master) => {
@@ -963,7 +959,6 @@ test('Contract A: symbol overrides resolve multi-level guidPaths via overrideKey
         fillPaints: [{ type: 'SOLID', visible: true, opacity: 1, blendMode: 'NORMAL', color: { r: 1, g: 0, b: 0, a: 1 } }] },
     ] } };
   void origCreate;
-  // Patch the built master's createInstance so produced instances support swapComponent.
   const btnMaster = ctx.createdComponents.get('7:1');
   const rawCreate = btnMaster.createInstance;
   btnMaster.createInstance = () => { const i = rawCreate(); enableSwap(i); return i; };
@@ -1008,7 +1003,6 @@ test('Contract A: resizing a vector-like override rescales its path data instead
   const inst = await builder.buildNode(instSpec, stage, ctx, false);
   const vec = inst.children[0];
   assert.equal(vec.width, 38.57142639160156);
-  // With override geometry present, authored instance-space paths must replace the master geometry verbatim.
   const written = [];
   vec.vectorPaths = [];
   Object.defineProperty(vec, 'vectorPaths', {
@@ -1017,7 +1011,6 @@ test('Contract A: resizing a vector-like override rescales its path data instead
     set: (v) => { written.length = 0; written.push(...v); },
   });
   assert.ok(Array.isArray(vec.vectorPaths));
-  // Without override geometry the same size change must rescale master-space path data.
   const instSpec2 = { ...instSpec, id: '8:2', symbolData: { symbolOverrides: [
     { guidPath: { guids: [{ sessionID: 900, localID: 1 }] }, size: { x: 38.57142639160156, y: 38.57142639160156 } },
   ] } };
@@ -1067,7 +1060,6 @@ test('Contract B: loadRestoreBundle loads synthetic bundles cleanly and reports 
     assert.equal(src.imagesB64['img-hash-1'], Buffer.from([137, 80, 78, 71]).toString('base64'));
     assert.equal(src.indexMetaByNodeId['10:1'].key, 'k1');
 
-    // Removing referenced image should return { ok: false, errors }
     rmSync(join(tmp, fileKey, 'images', 'img-hash-1.png'));
     const missingImg = codec.loadRestoreBundle(tmp);
     assert.equal(missingImg.ok, false);

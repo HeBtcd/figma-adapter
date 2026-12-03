@@ -24,10 +24,6 @@ function resolveHeadlessRoot(options = {}) {
   );
 }
 
-/**
- * Lazily import Figma Desktop headless transport verbs and file lock from a
- * sibling figma-headless checkout or FIGMA_HEADLESS_ROOT.
- */
 export async function loadHeadlessRuntime(options = {}) {
   const root = resolveHeadlessRoot(options);
   const verbsPath = join(root, 'tools', 'verbs.mjs');

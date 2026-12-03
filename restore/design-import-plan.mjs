@@ -27,11 +27,6 @@ function collectReferencedComponentIds(node, out = new Set()) {
   return out;
 }
 
-/**
- * Topologically order 0:dependencies canvas entries (which may be standalone SYMBOLs
- * or COMPONENT_SET containers holding SYMBOL variants) so referenced dependencies
- * are created before their callers. Cycles are broken deterministically.
- */
 export function toposortDependencies(depNodes = []) {
   const entries = (depNodes ?? []).filter((n) => n && typeof n === 'object');
   const providedIdsByNodeIdx = new Map();
@@ -64,7 +59,7 @@ export function toposortDependencies(depNodes = []) {
     depsByIdx.set(i, upstream);
   }
 
-  const state = new Array(entries.length).fill(0); // 0=unvisited, 1=visiting, 2=visited
+  const state = new Array(entries.length).fill(0);
   const ordered = [];
   const cycles = [];
 
@@ -196,10 +191,6 @@ export function buildIndexMetaByNodeId(fileKey, components = []) {
   return indexMetaByNodeId;
 }
 
-/**
- * Pure planner compiling an exported component-restore-bundle/1 + loaded design.json
- * sources into an inspectable component-design-restore-plan/1. Zero I/O.
- */
 export function createRestorePlan(bundle, options = {}) {
   if (!bundle || typeof bundle !== 'object' || bundle.schema !== RESTORE_BUNDLE_SCHEMA) {
     return { ok: false, errors: [`bundle: expected schema ${JSON.stringify(RESTORE_BUNDLE_SCHEMA)}`] };
