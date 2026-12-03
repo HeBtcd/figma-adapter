@@ -191,3 +191,11 @@ test("restore browser runtime artifacts are syntax-valid and live host CLIs expo
   assert.equal(existsSync(join(here, "node-builder.browser.js")), true);
   assert.equal(existsSync(join(here, "import-design.job.js")), true);
 });
+
+test("push rejects a non-function onRestored hook before touching Figma", async () => {
+  const { push } = await import("./import-design.mjs");
+  await assert.rejects(
+    push({ bundleDir: ".", targetUrl: "new", outDir: ".", onRestored: "not-a-function" }),
+    /onRestored must be a function/,
+  );
+});

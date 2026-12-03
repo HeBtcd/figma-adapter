@@ -82,6 +82,10 @@ function writeJson(filePath, value) {
 /**
  * Push a component-restore-bundle/1 directory into a writable Figma target copy
  * (or "new") via the Figma Plugin API restorer, writing readback and preview evidence.
+ *
+ * options.onRestored({ pipe, evalOrThrow, evidence }) runs inside the same figma lock and
+ * the same open document after a successful restore, so callers can read the restored nodes
+ * back without reopening the file. Its return value is returned as hookResult.
  */
 export async function push(options) {
   if (!options || typeof options !== 'object') {
@@ -90,6 +94,9 @@ export async function push(options) {
   if (!options.bundleDir) throw new Error('push: bundleDir is required');
   if (!options.targetUrl) throw new Error('push: targetUrl is required');
   if (!options.outDir) throw new Error('push: outDir is required');
+  if (options.onRestored !== undefined && typeof options.onRestored !== 'function') {
+    throw new Error('push: onRestored must be a function');
+  }
 
   const targetFileKey = resolveTargetFileKey(options.targetUrl);
   if (!targetFileKey) throw new Error(`unable to parse Figma fileKey from ${JSON.stringify(options.targetUrl)}`);
@@ -134,6 +141,7 @@ export async function push(options) {
     startedAt: new Date().toISOString(),
   };
   let exitCode = 0;
+  let hookResult;
 
   const { awaitWritable, bootApi, evalOrThrow, openDoc, sleep, withFigmaLock } = await loadHeadlessRuntime();
   await withFigmaLock(async () => {
@@ -198,6 +206,7 @@ export async function push(options) {
       evidence.ok = value.ok === true && (value.problems ?? []).length === 0 && Boolean(previews.overview);
       writeJson(join(outDir, 'run-evidence.json'), evidence);
       if (!evidence.ok) exitCode = 3;
+      else if (options.onRestored) hookResult = await options.onRestored({ pipe, evalOrThrow, evidence });
     } catch (error) {
       evidence.finishedAt = new Date().toISOString();
       evidence.error = String((error && error.message) || error);
@@ -211,7 +220,7 @@ export async function push(options) {
     }
   }, { label: 'import-design-restore', timeoutMs: 20 * 60 * 1000 });
 
-  return { exitCode, evidence };
+  return { exitCode, evidence, hookResult };
 }
 
 export async function runImportDesignCli(argv = process.argv.slice(2), io = {}) {

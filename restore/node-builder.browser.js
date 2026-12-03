@@ -552,6 +552,8 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       }
       if (typeof ov.visible === 'boolean') target.visible = ov.visible;
       if (typeof ov.opacity === 'number' && 'opacity' in target) target.opacity = ov.opacity;
+      // Stroke width is exported in the instance's own (already scaled) space, so it must be
+      // applied after the resize/rescale above; setting it first lets the scale multiply it.
       if (typeof ov.strokeWeight === 'number' && 'strokeWeight' in target) {
         try { target.strokeWeight = ov.strokeWeight; } catch {}
       }
