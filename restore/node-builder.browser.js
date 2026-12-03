@@ -357,8 +357,24 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
         const swapId = `${ov.overriddenSymbolID.sessionID}:${ov.overriddenSymbolID.localID}`;
         const swapMaster = ctx.createdComponents.get(swapId);
         if (swapMaster) {
-          try { target.swapComponent(swapMaster); } catch {}
+          const targetWidth = Number(target.width ?? 0);
+          const targetHeight = Number(target.height ?? 0);
+          try {
+            target.swapComponent(swapMaster);
+            if (targetWidth > 0 && targetHeight > 0 && typeof target.resizeWithoutConstraints === 'function') {
+              target.resizeWithoutConstraints(targetWidth, targetHeight);
+            }
+          } catch {}
         }
+      }
+      if (ov.size && typeof target.resizeWithoutConstraints === 'function') {
+        try {
+          target.resizeWithoutConstraints(Math.max(0.01, Number(ov.size.x ?? 1)), Math.max(0.01, Number(ov.size.y ?? 1)));
+        } catch {}
+      }
+      if (ov.transform) {
+        try { target.x = Number(ov.transform.m02 ?? target.x); } catch {}
+        try { target.y = Number(ov.transform.m12 ?? target.y); } catch {}
       }
       if (typeof ov.visible === 'boolean') target.visible = ov.visible;
       if (typeof ov.opacity === 'number' && 'opacity' in target) target.opacity = ov.opacity;

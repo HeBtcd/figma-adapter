@@ -167,8 +167,9 @@ async function runExportForFile(fileKey, components, wrappedJobSource) {
       pipe = opened.pipe;
       if (pipe.fileKey() !== fileKey) throw new Error(`target key mismatch: ${pipe.fileKey()} vs ${fileKey}`);
       const boot = await bootApi(pipe, { tries: 45, gapMs: 2e3 });
-      if (boot.ready.error || boot.ready.value !== true) {
-        throw new Error(`plugin API not ready for ${fileKey}: ${JSON.stringify(boot.ready.error ?? boot.ready.value)}`);
+      const bootReady = boot.ready?.result?.value ?? boot.ready?.value;
+      if (boot.ready.error || bootReady !== true) {
+        throw new Error(`plugin API not ready for ${fileKey}: ${JSON.stringify(boot.ready.error ?? bootReady)}`);
       }
       const runNodes = async (ids) => {
         const evalCode = `window.__rtPayload = ${JSON.stringify({ fileKey, nodeIds: ids })};
@@ -301,3 +302,5 @@ export {
   resolveSelections,
   runExportBundleCli
 };
+
+
