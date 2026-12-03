@@ -1,0 +1,317 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  :root {
+    --bg: var(--figma-color-bg, #2c2c2c);
+    --bg-hover: var(--figma-color-bg-hover, rgba(255, 255, 255, .06));
+    --bg-pressed: var(--figma-color-bg-pressed, rgba(255, 255, 255, .10));
+    --bg-section: var(--figma-color-bg-secondary, rgba(255, 255, 255, .045));
+    --ink: var(--figma-color-text, rgba(255, 255, 255, .9));
+    --ink-2: var(--figma-color-text-secondary, rgba(255, 255, 255, .5));
+    --ink-3: var(--figma-color-text-tertiary, rgba(255, 255, 255, .3));
+    --hairline: var(--figma-color-border, rgba(255, 255, 255, .08));
+
+    --accent: var(--figma-color-bg-brand, #0d99ff);
+    
+    --accent-hover: var(--figma-color-bg-brand-hover, #007be5);
+    --accent-track: var(--figma-color-bg-brand-secondary, #143d59);
+    --on-brand: var(--figma-color-text-onbrand, #fff);
+    --icon-brand: var(--figma-color-icon-brand, #0d99ff);
+    --selected-border: var(--figma-color-border-selected, #0d99ff);
+    --ok: var(--figma-color-bg-success, #14ae5c);
+    --err: var(--figma-color-bg-danger, #f24822);
+    --off: var(--figma-color-bg-disabled, #383838);
+    --off-fg: var(--figma-color-text-disabled, rgba(255, 255, 255, .28));
+
+    
+    --ease-out: cubic-bezier(.2, .9, .3, 1);
+    --ease-in: cubic-bezier(.4, 0, 1, 1);
+    --spring: cubic-bezier(.22, 1.25, .36, 1);
+    --t-instant: 75ms;
+    --t-fast: 150ms;
+    --t-mid: 220ms;
+    
+    --row: 28px;
+    --font-native: 11px/16px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  body {
+    font: var(--font-native);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    font-variant-numeric: tabular-nums;
+  }
+
+  
+  #app {
+    display: flex;
+    flex-direction: column;
+  }
+
+  button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+  }
+  button:focus-visible,
+  [tabindex="0"]:focus-visible {
+    outline: 1.5px solid var(--selected-border);
+    outline-offset: -1.5px;
+  }
+
+  
+  .fold {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows var(--t-mid) var(--ease-out),
+      opacity var(--t-fast) var(--ease-out);
+  }
+  .fold.open {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+  .fold > .fold-inner {
+    overflow: hidden;
+    
+    min-height: 0;
+  }
+
+  
+  .act {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition:
+      background-color var(--t-fast) var(--ease-out),
+      color var(--t-fast) var(--ease-out),
+      opacity var(--t-fast) var(--ease-out),
+      transform var(--t-instant) var(--ease-out);
+  }
+  
+  #selbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: var(--row);
+    padding: 0 8px 0 var(--pad-x);
+    background: var(--bg-section);
+    color: var(--ink);
+    text-align: left;
+    transition: background-color var(--t-fast) var(--ease-out);
+  }
+  #selbar:hover { background: var(--bg-hover); }
+  #selbar:active { background: var(--bg-pressed); }
+  #selbar .sel-txt {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  #selbar .act { color: var(--icon-brand); }
+  #selbar:hover .act { transform: scale(1.1); }
+
+  
+  .list-scroll {
+    max-height: calc(var(--row) * 5.5);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .list-scroll.more {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent 100%);
+  }
+  .list-scroll::-webkit-scrollbar { width: 4px; }
+  .list-scroll::-webkit-scrollbar-thumb {
+    background: var(--hairline);
+    border-radius: 999px;
+  }
+
+  .brow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: var(--row);
+    padding: 0 8px 0 var(--pad-x);
+    animation: rowIn var(--t-fast) var(--ease-out) both;
+    transition:
+      background-color var(--t-instant) var(--ease-out),
+      opacity var(--t-fast) var(--ease-in),
+      height var(--t-fast) var(--ease-in),
+      transform var(--t-fast) var(--ease-in);
+  }
+  @keyframes rowIn {
+    from { opacity: 0; transform: translateY(-3px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+  .brow:hover { background: var(--bg-hover); }
+
+  .brow .nm {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+  }
+  .brow .pgn {
+    flex: 0 1 30%;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-3);
+    font-size: 10px;
+    text-align: right;
+  }
+  .brow .x {
+    color: var(--ink-2);
+    opacity: 0;
+  }
+  .brow:hover .x,
+  .brow:focus-within .x { opacity: 1; }
+  .brow .x:hover { background: var(--bg-pressed); color: var(--ink); }
+  .brow .x:active { transform: scale(.88); }
+
+  .brow.removing {
+    opacity: 0;
+    height: 0;
+    transform: translateX(8px);
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  
+  .foot {
+    padding: 8px var(--pad-x) 12px;
+    border-top: 1px solid var(--hairline);
+  }
+  
+  #app.compact .foot {
+    border-top-color: transparent;
+    padding-top: 2px;
+  }
+
+  #go {
+    position: relative;
+    overflow: hidden;
+    width: 100%;
+    height: var(--btn);
+    border-radius: 6px;
+    background: var(--accent);
+    color: var(--on-brand);
+    text-align: center;
+    transform-origin: center bottom;
+    transition:
+      background-color var(--t-fast) var(--ease-out),
+      transform var(--t-mid) var(--spring);
+  }
+  #go:hover:not(:disabled) { background: var(--accent-hover); }
+  #go:active:not(:disabled) {
+    background: var(--accent-hover);
+    transform: scaleX(1.01) scaleY(.95);
+    transition-duration: var(--t-instant);
+    transition-timing-function: var(--ease-out);
+  }
+  #go:disabled { background: var(--off); color: var(--off-fg); cursor: default; transform: none; }
+
+  #go[data-tone="running"] { background: var(--accent-track); cursor: progress; }
+  #go[data-tone="saved"]   { background: var(--ok); cursor: default; animation: confirmPop .36s var(--spring); }
+  #go[data-tone="failed"]  { background: var(--err); animation: errShake .32s var(--ease-out); }
+
+  @keyframes confirmPop {
+    0%   { transform: scaleX(1.015) scaleY(.94); }
+    55%  { transform: scaleX(.994) scaleY(1.02); }
+    100% { transform: scale(1); }
+  }
+  @keyframes errShake {
+    0%, 100% { transform: translateX(0); }
+    22% { transform: translateX(-3px); }
+    46% { transform: translateX(3px); }
+    70% { transform: translateX(-2px); }
+    88% { transform: translateX(1px); }
+  }
+
+  .fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 0;
+    background: var(--accent);
+    transition: width 160ms linear;
+    pointer-events: none;
+  }
+  #go:not([data-tone="running"]) .fill { width: 0 !important; transition: none; }
+  .fill.sweep {
+    width: 34%;
+    animation: sweep 1.05s var(--ease-out) infinite;
+  }
+  @keyframes sweep {
+    from { left: -34%; }
+    to   { left: 100%; }
+  }
+
+  .label {
+    position: relative;
+    z-index: 1;
+    display: inline-block;
+    animation: labelIn var(--t-fast) var(--ease-out);
+  }
+  @keyframes labelIn {
+    from { opacity: 0; transform: translateY(3px); }
+    to   { opacity: 1; transform: translateY(0); }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+
+<div id="app" class="compact">
+  <div class="fold" id="selfold">
+    <div class="fold-inner">
+      <button id="selbar" type="button">
+        <span class="sel-txt" id="seltxt"></span>
+        <span class="act" aria-hidden="true">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+            <path d="M6 2.25v7.5M2.25 6h7.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+          </svg>
+        </span>
+      </button>
+    </div>
+  </div>
+
+  <div class="fold" id="basketfold">
+    <div class="fold-inner">
+      <div class="list-scroll" id="brows"></div>
+    </div>
+  </div>
+
+  <footer class="foot">
+    <button id="go" type="button" data-tone="idle">
+      <span class="fill" id="fill"></span>
+      <span class="label" id="label">Export document</span>
+    </button>
+  </footer>
+</div>
+
+<script>
+__LIB__
+__APP__
+</script>

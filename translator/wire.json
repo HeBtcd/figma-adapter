@@ -1,0 +1,51 @@
+{
+ "about": "Wire members the doc decodes differently, as the .fig's own schema declares them (NodeChange field type + isArray), plus the Paint fields that name an image-table hash. Made by translator/wire-table.mjs from a decoded .fig; re-run when Figma changes.",
+ "wireType": {
+  "Paint[]": {
+   "codec": "paints",
+   "members": [
+    "backgroundPaints",
+    "fillPaints",
+    "strokePaints",
+    "textDecorationFillPaints"
+   ]
+  },
+  "Path[]": {
+   "codec": "geometry",
+   "members": [
+    "fillGeometry",
+    "strokeGeometry"
+   ]
+  },
+  "PluginData[]": {
+   "codec": "pluginData",
+   "members": [
+    "pluginData"
+   ]
+  }
+ },
+ "paintImageRefs": {
+  "members": [
+   "image",
+   "imageThumbnail",
+   "animatedImage"
+  ],
+  "evidence": {
+   "image": {
+    "refs": 112,
+    "hashes": 41,
+    "inImageTable": 41
+   },
+   "imageThumbnail": {
+    "refs": 56,
+    "hashes": 41,
+    "inImageTable": 9
+   },
+   "animatedImage": {
+    "refs": 0,
+    "hashes": 0,
+    "inImageTable": 0
+   }
+  }
+ }
+}
