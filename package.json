@@ -20,7 +20,7 @@
   },
   "type": "module",
   "scripts": {
-    "test": "node --test translator/e2e.test.mjs restore/bundle-deps.test.mjs restore/restore.test.mjs"
+    "test": "node --test translator/e2e.test.mjs restore/bundle-deps.test.mjs restore/restore.test.mjs restore/restore-contract.test.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

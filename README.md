@@ -33,7 +33,7 @@ FIGMA_HEADLESS_ROOT=/path/to/figma-headless node restore/export-bundle.mjs --ind
 FIGMA_HEADLESS_ROOT=/path/to/figma-headless node restore/import-design.mjs --bundle bundle-dir --target-url copy-url --out evidence-dir
 ```
 
-Live operations require Figma Desktop and an explicit headless runtime. Import refuses protected source file keys and writes restore-plan, readback, preview, and run evidence artifacts. Figma Plugin API execution is host-gated; tests do not simulate it.
+Live operations require Figma Desktop and an explicit headless runtime. Import refuses protected source file keys and writes restore-plan, readback, preview, and run evidence artifacts. Component property definitions carried in bundle metadata are installed on rebuilt component sets where the corresponding live component or default instance is available. Figma Plugin API execution is host-gated; live tests do not simulate it.
 
 ## Verification
 
@@ -42,4 +42,4 @@ npm ci
 npm test
 ```
 
-Tests rebuild the plugin, translate and resolve `translator/fixtures/example.fig`, compare CLI and bundled translator output, round-trip canonical CUI, exercise bundle loading/planning and dependency ordering through files, and validate browser runtime syntax.
+Tests rebuild the plugin, translate and resolve `translator/fixtures/example.fig`, compare CLI and bundled translator output, round-trip canonical CUI, exercise bundle loading/planning and dependency ordering through files, validate browser runtime syntax, and run the restore builder contract suite against a mock Figma API.
