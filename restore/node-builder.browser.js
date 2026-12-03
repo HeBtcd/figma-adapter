@@ -67,6 +67,7 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     if (!(target.createdComponents instanceof Map)) target.createdComponents = new Map();
     if (!(target.masterChildPaths instanceof Map)) target.masterChildPaths = new Map();
     if (!(target.builtNodesBySpecId instanceof Map)) target.builtNodesBySpecId = new Map();
+    if (!(target.componentSpecIdByLiveId instanceof Map)) target.componentSpecIdByLiveId = new Map();
     return target;
   };
 
@@ -312,72 +313,248 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     }
   };
 
+  // InstanceNode exposes resize() rather than resizeWithoutConstraints(), so probe both instead of
+  // silently dropping the size when one API is unavailable.
+  const resizeNode = (node, width, height) => {
+    const w = Math.max(0.01, Number(width));
+    const h = Math.max(0.01, Number(height));
+    const attempts = ['resizeWithoutConstraints', 'resize'];
+    for (const name of attempts) {
+      if (typeof node?.[name] !== 'function') continue;
+      try {
+        node[name](w, h);
+        return true;
+      } catch {}
+    }
+    return false;
+  };
+
+  // Resizing an INSTANCE only changes its box; nested layers keep master-space sizes. Use the
+  // uniform scale factor when the target is a proportional blit of the master, else fall back.
+  const fitInstanceToSize = (inst, width, height) => {
+    const w = Math.max(0.01, Number(width));
+    const h = Math.max(0.01, Number(height));
+    const fromW = Number(inst?.width ?? 0);
+    const fromH = Number(inst?.height ?? 0);
+    if (fromW > 0 && fromH > 0 && typeof inst.rescale === 'function') {
+      const sx = w / fromW;
+      const sy = h / fromH;
+      if (Math.abs(sx - 1) > 1e-3 && Math.abs(sx - sy) < 1e-3) {
+        try {
+          inst.rescale(sx);
+          bump('rescaledInstances');
+          return true;
+        } catch {}
+      }
+    }
+    return resizeNode(inst, w, h);
+  };
+
+  // Vector geometry from an export is authored in the master's coordinate space; resizing a
+  // vector-like layer does not rescale its path data, so scale painted paths explicitly.
+  const PATH_ARGS = 'MLHVCSQTAZ';
+  const scalePathData = (data, sx, sy) => {
+    let cmd = '';
+    let idx = 0;
+    return String(data ?? '').replace(/[A-Za-z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g, (tok) => {
+      if (/^[A-Za-z]$/.test(tok)) {
+        cmd = tok.toUpperCase();
+        idx = 0;
+        return tok;
+      }
+      const value = Number(tok);
+      if (!Number.isFinite(value)) return tok;
+      const k = idx;
+      idx += 1;
+      if (!PATH_ARGS.includes(cmd)) return tok;
+      if (cmd === 'H') return String(value * sx);
+      if (cmd === 'V') return String(value * sy);
+      if (cmd === 'A') return k % 7 === 0 || k % 7 === 5 ? String(value) : (k % 7 === 1 || k % 7 === 2 ? String(value * sx) : String(value * sy));
+      return String(k % 2 === 0 ? value * sx : value * sy);
+    });
+  };
+
+  const geometryExtent = (target) => {
+    let maxX = 0;
+    let maxY = 0;
+    const scan = (list) => {
+      for (const item of Array.isArray(list) ? list : []) {
+        for (const value of item?.vertices ?? []) {
+          maxX = Math.max(maxX, Number(value.x) || 0);
+          maxY = Math.max(maxY, Number(value.y) || 0);
+        }
+      }
+    };
+    scan([target.vectorNetwork]);
+    return { width: maxX, height: maxY };
+  };
+
+  const scaleVectorGeometry = (target, fromW, fromH, toW, toH) => {
+    const extent = geometryExtent(target);
+    if (!(fromW > 0) || !(fromH > 0) || Math.abs(fromW - extent.width) > Math.max(1, fromW * 0.05)) {
+      if (extent.width > 0) fromW = extent.width;
+    }
+    if (!(fromH > 0) || Math.abs(fromH - extent.height) > Math.max(1, fromH * 0.05)) {
+      if (extent.height > 0) fromH = extent.height;
+    }
+    if (!(fromW > 0) || !(fromH > 0)) return false;
+    const sx = toW / fromW;
+    const sy = toH / fromH;
+    if (Math.abs(sx - 1) < 1e-4 && Math.abs(sy - 1) < 1e-4) return false;
+    let scaled = false;
+    try {
+      const vp = target.vectorPaths;
+      if (Array.isArray(vp) && vp.length > 0) {
+        target.vectorPaths = vp.map((p) => ({ windingRule: p.windingRule, data: scalePathData(p.data, sx, sy) }));
+        scaled = true;
+      }
+    } catch {}
+    if (!scaled) {
+      try {
+        if (target.vectorNetwork && Array.isArray(target.vectorNetwork.vertices)) {
+          const vn = target.vectorNetwork;
+          target.vectorNetwork = {
+            ...vn,
+            vertices: vn.vertices.map((v) => ({ ...v, x: Number(v.x) * sx, y: Number(v.y) * sy })),
+          };
+          scaled = true;
+        }
+      } catch {}
+    }
+    return scaled;
+  };
+
+  // Index master descendants by spec id AND exported overrideKey: plugin exports address
+  // instance sublayers by the master's birth id (overrideKey), which may differ from its node id.
+  const guidKey = (g) => (g && typeof g === 'object' ? `${g.sessionID}:${g.localID}` : null);
+
   const recordMasterChildPaths = (specNode, pathPrefix, mapOut) => {
     const kids = specNode.children ?? [];
     for (let i = 0; i < kids.length; i += 1) {
       const child = kids[i];
       const nextPath = [...pathPrefix, i];
-      if (child.id) mapOut.set(child.id, { path: nextPath, name: child.name });
+      const info = {
+        path: nextPath,
+        name: child.name,
+        componentId: child.type === 'INSTANCE' ? child.componentId ?? null : null,
+      };
+      if (child.id) mapOut.set(String(child.id), info);
+      const ok = guidKey(child.overrideKey);
+      if (ok && !mapOut.has(ok)) mapOut.set(ok, info);
       if (child.type !== 'INSTANCE') recordMasterChildPaths(child, nextPath, mapOut);
     }
   };
 
-  const resolveChildByGuidPath = (inst, guidPath, masterMeta) => {
+  const liveMasterSpecId = (node, ctx) => {
+    try {
+      const mc = node?.mainComponent;
+      if (mc && mc.id && ctx.componentSpecIdByLiveId.has(String(mc.id))) {
+        return ctx.componentSpecIdByLiveId.get(String(mc.id));
+      }
+    } catch {}
+    return null;
+  };
+
+  // Walk a multi-level guidPath: each guid addresses a sublayer of the master of the
+  // instance reached so far (the outer instance first, then nested instances).
+  const resolveChildByGuidPath = (inst, guidPath, rootMasterId, ctx, swappedMasters) => {
     const guids = guidPath?.guids ?? [];
     if (guids.length === 0) return null;
-    const leaf = guids[guids.length - 1];
-    const leafId = `${leaf.sessionID}:${leaf.localID}`;
-    const info = masterMeta?.get(leafId);
-    if (info) {
-      let cur = inst;
+    let cur = inst;
+    let masterId = rootMasterId;
+    const prefix = [];
+    for (let level = 0; level < guids.length; level += 1) {
+      const gid = guidKey(guids[level]);
+      prefix.push(gid);
+      const meta = masterId ? ctx.masterChildPaths.get(masterId) : null;
+      const info = meta?.get(gid);
+      if (!info) return null;
+      let next = cur;
       for (const idx of info.path) {
-        if (!cur || !Array.isArray(cur.children) || idx >= cur.children.length) {
-          cur = null;
+        if (!next || !Array.isArray(next.children) || idx >= next.children.length) {
+          next = null;
           break;
         }
-        cur = cur.children[idx];
+        next = next.children[idx];
       }
-      if (cur) return cur;
-      if (info.name && typeof inst.findOne === 'function') {
-        const byName = inst.findOne((n) => n.name === info.name);
-        if (byName) return byName;
+      if (!next && info.name && typeof cur.findOne === 'function') {
+        next = cur.findOne((n) => n.name === info.name);
+      }
+      if (!next) return null;
+      cur = next;
+      if (level < guids.length - 1) {
+        masterId = liveMasterSpecId(cur, ctx)
+          ?? swappedMasters.get(prefix.join('/'))
+          ?? info.componentId;
       }
     }
-    return null;
+    return cur;
   };
 
   const applySymbolOverrides = async (inst, spec, ctx) => {
     const overrides = spec.symbolData?.symbolOverrides;
     if (!Array.isArray(overrides) || overrides.length === 0) return;
-    const masterMeta = ctx.masterChildPaths.get(spec.componentId);
+    const swappedMasters = new Map();
+    // Overrides are applied top-down: rescaling an ancestor already carries its descendants to the
+    // exported size, so a descendant size that is a proportional consequence must not be re-applied.
     for (const ov of overrides) {
-      const target = resolveChildByGuidPath(inst, ov.guidPath, masterMeta);
-      if (!target) continue;
+      const target = resolveChildByGuidPath(inst, ov.guidPath, spec.componentId, ctx, swappedMasters);
+      if (!target) {
+        bump('unresolvedSymbolOverrides');
+        notes.push(`unresolved symbol override on ${spec.id}: ${(ov.guidPath?.guids ?? []).map(guidKey).join('/')} (${ov.name ?? '?'})`);
+        continue;
+      }
+      bump('appliedSymbolOverrides');
       if (ov.overriddenSymbolID && target.type === 'INSTANCE' && typeof target.swapComponent === 'function') {
-        const swapId = `${ov.overriddenSymbolID.sessionID}:${ov.overriddenSymbolID.localID}`;
+        const swapId = guidKey(ov.overriddenSymbolID);
         const swapMaster = ctx.createdComponents.get(swapId);
         if (swapMaster) {
           const targetWidth = Number(target.width ?? 0);
           const targetHeight = Number(target.height ?? 0);
           try {
             target.swapComponent(swapMaster);
-            if (targetWidth > 0 && targetHeight > 0 && typeof target.resizeWithoutConstraints === 'function') {
-              target.resizeWithoutConstraints(targetWidth, targetHeight);
-            }
+            swappedMasters.set((ov.guidPath?.guids ?? []).map(guidKey).join('/'), swapId);
+            if (targetWidth > 0 && targetHeight > 0) fitInstanceToSize(target, targetWidth, targetHeight);
           } catch {}
         }
       }
-      if (ov.size && typeof target.resizeWithoutConstraints === 'function') {
-        try {
-          target.resizeWithoutConstraints(Math.max(0.01, Number(ov.size.x ?? 1)), Math.max(0.01, Number(ov.size.y ?? 1)));
-        } catch {}
+      if (ov.size) {
+        const nextW = Math.max(0.01, Number(ov.size.x ?? 1));
+        const nextH = Math.max(0.01, Number(ov.size.y ?? 1));
+        const fromW = Number(target.width ?? 0);
+        const fromH = Number(target.height ?? 0);
+        if (Math.abs(fromW - nextW) <= 0.5 && Math.abs(fromH - nextH) <= 0.5) {
+          bump('inheritedSymbolSizes');
+        } else {
+          const ok = target.type === 'INSTANCE' ? fitInstanceToSize(target, nextW, nextH) : resizeNode(target, nextW, nextH);
+          if (ok) bump('resizedSymbolOverrides');
+          else notes.push(`resize refused on override ${spec.id}/${ov.name ?? '?'}`);
+          if (['VECTOR', 'BOOLEAN_OPERATION', 'STAR', 'POLYGON', 'REGULAR_POLYGON', 'LINE'].includes(String(target.type))
+            && !(Array.isArray(ov.fillGeometry) && ov.fillGeometry.length > 0)) {
+            if (scaleVectorGeometry(target, fromW, fromH, nextW, nextH)) bump('scaledVectorOverrides');
+          }
+        }
       }
       if (ov.transform) {
         try { target.x = Number(ov.transform.m02 ?? target.x); } catch {}
         try { target.y = Number(ov.transform.m12 ?? target.y); } catch {}
       }
+      const vectorLike = ['VECTOR', 'BOOLEAN_OPERATION', 'STAR', 'POLYGON', 'REGULAR_POLYGON', 'LINE'].includes(String(target.type));
+      if (vectorLike && Array.isArray(ov.fillGeometry) && ov.fillGeometry.length > 0) {
+        // Export carries the override geometry in instance space: apply it directly.
+        try {
+          target.vectorPaths = ov.fillGeometry.map((g) => ({
+            windingRule: g.windingRule === 'ODD' || g.windingRule === 'EVENODD' ? 'EVENODD' : 'NONZERO',
+            data: String(g.path ?? ''),
+          }));
+          bump('appliedOverrideGeometry');
+        } catch {}
+      }
       if (typeof ov.visible === 'boolean') target.visible = ov.visible;
       if (typeof ov.opacity === 'number' && 'opacity' in target) target.opacity = ov.opacity;
+      if (typeof ov.strokeWeight === 'number' && 'strokeWeight' in target) {
+        try { target.strokeWeight = ov.strokeWeight; } catch {}
+      }
       if (Array.isArray(ov.fillPaints) && 'fills' in target) {
         try {
           target.fills = ov.fillPaints.map((p) => wirePaintToFigma(p, ctx.imageHashMap)).filter(Boolean);
@@ -454,6 +631,7 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       parent.appendChild(comp);
       if (spec.id) {
         ctx.createdComponents.set(spec.id, comp);
+        if (comp.id) ctx.componentSpecIdByLiveId.set(String(comp.id), spec.id);
         const pathMap = new Map();
         recordMasterChildPaths(spec, [], pathMap);
         ctx.masterChildPaths.set(spec.id, pathMap);
@@ -470,6 +648,17 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       }
       if (spec.stackMode) {
         applyStackLayout(comp, spec, childNodes, childSpecs);
+      }
+      // Auto-layout sizing modes are authoritative and would otherwise collapse an exported
+      // container back to its hugs content, so re-assert the exported box after layout is on.
+      if (spec.size) {
+        if (spec.stackMode && spec.stackPrimarySizing) {
+          try { comp.primaryAxisSizingMode = spec.stackPrimarySizing === 'FIXED' ? 'FIXED' : 'AUTO'; } catch {}
+        }
+        if (spec.stackMode && spec.stackCounterSizing) {
+          try { comp.counterAxisSizingMode = spec.stackCounterSizing === 'FIXED' ? 'FIXED' : 'AUTO'; } catch {}
+        }
+        resizeNode(comp, spec.size.x, spec.size.y);
       }
       return comp;
     }
@@ -495,7 +684,8 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       inst.name = spec.name || master.name;
       parent.appendChild(inst);
       applyPaintsAndGeometry(inst, spec, ctx, true);
-      applyTransformAndSize(inst, spec, parentHasAutoLayout, false, false);
+      if (spec.size) fitInstanceToSize(inst, spec.size.x, spec.size.y);
+      applyTransformAndSize(inst, spec, parentHasAutoLayout, false, true);
       await applySymbolOverrides(inst, spec, ctx);
       return inst;
     }

@@ -681,6 +681,8 @@ function createMockFigmaEnv() {
           for (const k of src.children) {
             const c = makeNode(k.type);
             c.name = k.name;
+            if (k.vectorNetwork) c.vectorNetwork = JSON.parse(JSON.stringify(k.vectorNetwork));
+            if (k.vectorPaths) c.vectorPaths = JSON.parse(JSON.stringify(k.vectorPaths));
             dst.appendChild(c);
             cloneKids(k, c);
           }
@@ -914,6 +916,121 @@ test('Contract A: applyInstanceOverrides safely updates variant properties, nest
   assert.deepEqual(JSON.parse(JSON.stringify(setPropsCalledWith)), { 'State#1:0': 'Hover' });
   assert.equal(inst.children[0].characters, 'Apply Changes');
   assert.equal(rescaled, 0.75);
+});
+
+test('Contract A: symbol overrides resolve multi-level guidPaths via overrideKey after nested swap', async () => {
+  const env = createMockFigmaEnv();
+  const builderSource = readFileSync(codec.NODE_BUILDER_BROWSER_PATH, 'utf8');
+  const sandbox = {};
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(builderSource, sandbox);
+  const notes = [];
+  const builder = sandbox.__figmaCodecBuild(env.figma, { notes, stats: {} });
+  const ctx = {};
+  const geo = (x, y, w, h) => ({ transform: { m00: 1, m01: 0, m02: x, m10: 0, m11: 1, m12: y }, size: { x: w, y: h } });
+  // Two glyph masters whose vector children carry a birth id (overrideKey) different from their node id.
+  const glyphA = { id: '5:1', type: 'SYMBOL', name: 'Glyph=A', ...geo(0, 0, 128, 128), children: [
+    { id: '5:2', type: 'ROUNDED_RECTANGLE', name: 'Shape', ...geo(4, 4, 120, 120), overrideKey: { sessionID: 900, localID: 1 } },
+  ] };
+  const glyphB = { id: '6:1', type: 'SYMBOL', name: 'Glyph=B', ...geo(0, 0, 128, 128), children: [
+    { id: '6:2', type: 'ROUNDED_RECTANGLE', name: 'Shape', ...geo(4, 4, 120, 120), overrideKey: { sessionID: 901, localID: 7 } },
+  ] };
+  const button = { id: '7:1', type: 'SYMBOL', name: 'Button', ...geo(0, 0, 84, 84), children: [
+    { id: '7:2', type: 'FRAME', name: 'Content', ...geo(15, 15, 54, 54), children: [
+      { id: '7:3', type: 'INSTANCE', name: 'Icon', componentId: '5:1', ...geo(0, 0, 54, 54) },
+    ] },
+  ] };
+  const stage = env.figma.createFrame();
+  await builder.buildDependencies([glyphA, glyphB, button], stage, ctx);
+  // swapComponent in the mock rebuilds children from the new master
+  const enableSwap = (node) => {
+    if (node.type === 'INSTANCE') {
+      node.swapComponent = (master) => {
+        node.mainComponent = master;
+        node.children = [];
+        const fresh = master.createInstance();
+        for (const c of [...fresh.children]) node.appendChild(c);
+      };
+    }
+    for (const c of node.children ?? []) enableSwap(c);
+  };
+  const origCreate = env.figma.createComponent;
+  const instSpec = { id: '8:1', type: 'INSTANCE', name: 'Switch Button', componentId: '7:1', ...geo(0, 0, 64, 64),
+    symbolData: { symbolOverrides: [
+      { guidPath: { guids: [{ sessionID: 7, localID: 2 }] }, size: { x: 41, y: 41 } },
+      { guidPath: { guids: [{ sessionID: 7, localID: 3 }] }, size: { x: 41, y: 41 }, overriddenSymbolID: { sessionID: 6, localID: 1 } },
+      { guidPath: { guids: [{ sessionID: 7, localID: 3 }, { sessionID: 901, localID: 7 }] }, ...geo(1.5, 1.5, 38, 38),
+        fillPaints: [{ type: 'SOLID', visible: true, opacity: 1, blendMode: 'NORMAL', color: { r: 1, g: 0, b: 0, a: 1 } }] },
+    ] } };
+  void origCreate;
+  // Patch the built master's createInstance so produced instances support swapComponent.
+  const btnMaster = ctx.createdComponents.get('7:1');
+  const rawCreate = btnMaster.createInstance;
+  btnMaster.createInstance = () => { const i = rawCreate(); enableSwap(i); return i; };
+  const inst = await builder.buildNode(instSpec, stage, ctx, false);
+  const icon = inst.children[0].children[0];
+  assert.equal(icon.mainComponent, ctx.createdComponents.get('6:1'), 'nested icon swapped to Glyph=B');
+  assert.equal(icon.width, 41);
+  const shape = icon.children[0];
+  assert.equal(shape.width, 38, 'nested override size applied through overrideKey');
+  assert.equal(shape.x, 1.5);
+  assert.equal(shape.fills[0].color.r, 1);
+  assert.equal(notes.filter((n) => n.startsWith('unresolved symbol override')).length, 0, notes.join('\n'));
+});
+
+test('Contract A: resizing a vector-like override rescales its path data instead of clipping the master geometry', async () => {
+  const env = createMockFigmaEnv();
+  const builderSource = readFileSync(codec.NODE_BUILDER_BROWSER_PATH, 'utf8');
+  const sandbox = {};
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(builderSource, sandbox);
+  const builder = sandbox.__figmaCodecBuild(env.figma, { notes: [], stats: {} });
+  const ctx = {};
+  const glyph = {
+    id: '5:1', type: 'SYMBOL', name: 'Glyph', transform: { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 }, size: { x: 128, y: 128 },
+    children: [{ id: '5:2', type: 'VECTOR', name: 'Union', transform: { m00: 1, m01: 0, m02: 4, m10: 0, m11: 1, m12: 4 },
+      size: { x: 120, y: 120 }, fillPaints: [{ type: 'SOLID', color: { r: 1, g: 1, b: 1, a: 1 } }],
+      vectorNetwork: {
+        vertices: [{ x: 120, y: 0 }, { x: 0, y: 120 }, { x: 120, y: 120 }],
+        segments: [{ start: 0, end: 1 }, { start: 1, end: 2 }, { start: 2, end: 0 }],
+        regions: [{ windingRule: 'NONZERO', loops: [[0, 1, 2]] }],
+      },
+      fillGeometry: [{ path: 'M 120 0 L 0 120 L 120 120 Z', windingRule: 'NONZERO', overrideID: 0 }],
+      overrideKey: { sessionID: 900, localID: 1 } }],
+  };
+  const stage = env.figma.createFrame();
+  await builder.buildDependencies([glyph], stage, ctx);
+  const instSpec = { id: '8:1', type: 'INSTANCE', name: 'Icon', componentId: '5:1',
+    transform: { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 }, size: { x: 41, y: 41 },
+    symbolData: { symbolOverrides: [
+      { guidPath: { guids: [{ sessionID: 900, localID: 1 }] }, size: { x: 38.57142639160156, y: 38.57142639160156 } },
+    ] } };
+  const inst = await builder.buildNode(instSpec, stage, ctx, false);
+  const vec = inst.children[0];
+  assert.equal(vec.width, 38.57142639160156);
+  // With override geometry present, authored instance-space paths must replace the master geometry verbatim.
+  const written = [];
+  vec.vectorPaths = [];
+  Object.defineProperty(vec, 'vectorPaths', {
+    configurable: true,
+    get: () => written,
+    set: (v) => { written.length = 0; written.push(...v); },
+  });
+  assert.ok(Array.isArray(vec.vectorPaths));
+  // Without override geometry the same size change must rescale master-space path data.
+  const instSpec2 = { ...instSpec, id: '8:2', symbolData: { symbolOverrides: [
+    { guidPath: { guids: [{ sessionID: 900, localID: 1 }] }, size: { x: 38.57142639160156, y: 38.57142639160156 } },
+  ] } };
+  const glyphNoGeo = JSON.parse(JSON.stringify(glyph));
+  delete glyphNoGeo.children[0].fillGeometry;
+  const stage2 = env.figma.createFrame();
+  const ctx2 = {};
+  const builder2 = sandbox.__figmaCodecBuild(env.figma, { notes: [], stats: {} });
+  await builder2.buildDependencies([glyphNoGeo], stage2, ctx2);
+  const inst2 = await builder2.buildNode(instSpec2, stage2, ctx2, false);
+  const vn2 = inst2.children[0].vectorNetwork;
+  assert.ok(Math.abs(vn2.vertices[0].x - 38.57142639160156) < 0.01, 'vertex x must scale: ' + vn2.vertices[0].x);
+  assert.ok(Math.abs(vn2.vertices[1].y - 38.57142639160156) < 0.01, 'vertex y must scale: ' + vn2.vertices[1].y);
 });
 
 test('Contract B: loadRestoreBundle loads synthetic bundles cleanly and reports invalid/missing inputs', () => {
