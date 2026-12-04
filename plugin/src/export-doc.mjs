@@ -109,7 +109,7 @@ globalThis.__rtJob = async function (figma) {
       const out = { type: p.type };
       if (p.visible !== undefined) out.visible = p.visible;
       if (p.opacity !== undefined) out.opacity = p.opacity;
-      if (p.blendMode) out.blendMode = p.blendMode;
+      out.blendMode = p.blendMode ?? "NORMAL";
       if (p.type === "SOLID") { out.color = mapColor(p.color); return out; }
       if (p.type === "IMAGE") {
         const h = p.imageHash;
