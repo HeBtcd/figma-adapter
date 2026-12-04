@@ -229,7 +229,7 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       node.y = Number(spec.transform.m12 ?? 0);
       const a = Number(spec.transform.m00 ?? 1);
       const b = Number(spec.transform.m01 ?? 0);
-      if (Math.abs(a - 1) > 1e-4 || Math.abs(b - 1e-4)) {
+      if (Math.abs(a - 1) > 1e-4 || Math.abs(b) > 1e-4) {
         try {
           node.rotation = (-Math.atan2(Number(spec.transform.m10 ?? 0), a) * 180) / Math.PI;
         } catch {}
