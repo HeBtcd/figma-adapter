@@ -8,17 +8,26 @@ function compareText(left, right) {
   return left < right ? -1 : 1;
 }
 
+function formatSymbolId(raw) {
+  if (typeof raw === 'string' && raw) return raw;
+  if (raw && typeof raw === 'object' && raw.sessionID !== undefined && raw.localID !== undefined) {
+    return `${raw.sessionID}:${raw.localID}`;
+  }
+  return null;
+}
+
 function collectReferencedComponentIds(node, out = new Set()) {
   if (!node || typeof node !== 'object') return out;
-  if (node.type === 'INSTANCE' && typeof node.componentId === 'string' && node.componentId) {
-    out.add(node.componentId);
+  if (node.type === 'INSTANCE') {
+    for (const candidate of [node.componentId, node.symbolId, node.symbolData?.symbolID]) {
+      const id = formatSymbolId(candidate);
+      if (id) out.add(id);
+    }
   }
   if (Array.isArray(node.symbolData?.symbolOverrides)) {
     for (const ov of node.symbolData.symbolOverrides) {
-      if (ov?.overriddenSymbolID && typeof ov.overriddenSymbolID === 'object') {
-        const sid = `${ov.overriddenSymbolID.sessionID}:${ov.overriddenSymbolID.localID}`;
-        out.add(sid);
-      }
+      const oid = formatSymbolId(ov?.overriddenSymbolID);
+      if (oid) out.add(oid);
     }
   }
   for (const child of node.children ?? []) {

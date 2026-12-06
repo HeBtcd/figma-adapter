@@ -85,47 +85,19 @@ globalThis.__rtJob = async function (figma) {
     if (maxRight > 0) fallbackX = Math.round(maxRight + 400);
   }
 
-  const loadedFonts = new Map();
-  const fallbackFontNoteKeys = new Set();
-  const ensureFont = async (fontSpec) => {
-    const family = String(fontSpec?.family || 'Inter');
-    const style = String(fontSpec?.style || 'Regular');
-    const cacheKey = `${family}\u0000${style}`;
-    if (loadedFonts.has(cacheKey)) return loadedFonts.get(cacheKey);
-
-    const isBold = /bold|heavy|black|semibold|medium/i.test(style);
-    const candidates = [
-      { family, style },
-      { family: 'Microsoft YaHei', style: isBold ? 'Bold' : 'Regular' },
-      { family: 'Inter', style: isBold ? 'Bold' : 'Regular' },
-      { family: 'Inter', style: 'Regular' },
-    ];
-    for (const candidate of candidates) {
-      try {
-        await figma.loadFontAsync(candidate);
-        if ((candidate.family !== family || candidate.style !== style) && !fallbackFontNoteKeys.has(cacheKey)) {
-          fallbackFontNoteKeys.add(cacheKey);
-          notes.push(`font fallback ${family}/${style} -> ${candidate.family}/${candidate.style}`);
-        }
-        loadedFonts.set(cacheKey, candidate);
-        return candidate;
-      } catch {}
-    }
-    throw new Error(`unable to load font ${family}/${style} or fallback`);
-  };
-
-  const uiRegularFont = await ensureFont({ family: 'Microsoft YaHei', style: 'Regular' });
-  const uiBoldFont = await ensureFont({ family: 'Microsoft YaHei', style: 'Bold' });
-
   if (typeof globalThis.__figmaCodecBuild !== 'function') {
     throw new Error('missing globalThis.__figmaCodecBuild runtime (load node-builder.browser.js first)');
   }
   const {
+    ensureFont,
     registerImages,
     buildDependencies,
     buildNode,
     installComponentProperties,
-  } = globalThis.__figmaCodecBuild(figma, { mark, ensureFont, notes, stats });
+  } = globalThis.__figmaCodecBuild(figma, { mark, notes, stats });
+
+  const uiRegularFont = await ensureFont({ family: 'Microsoft YaHei', style: 'Regular' });
+  const uiBoldFont = await ensureFont({ family: 'Microsoft YaHei', style: 'Bold' });
 
   const COLORS = {
     canvasBg: { r: 0.945, g: 0.961, b: 0.976 },

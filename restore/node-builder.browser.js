@@ -6,26 +6,12 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     stats[key] = (Number(stats[key]) || 0) + 1;
   };
 
-  const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   const decodeBase64 = (b64) => {
     const clean = String(b64 || '').replace(/[^A-Za-z0-9+/=]/g, '');
-    const len = clean.length;
-    let pad = 0;
-    if (len >= 2 && clean[len - 1] === '=') pad += 1;
-    if (len >= 2 && clean[len - 2] === '=') pad += 1;
-    const out = new Uint8Array((len * 3) / 4 - pad);
-    let o = 0;
-    for (let i = 0; i < len; i += 4) {
-      const c0 = B64.indexOf(clean[i]);
-      const c1 = B64.indexOf(clean[i + 1]);
-      const c2 = clean[i + 2] === '=' ? 0 : B64.indexOf(clean[i + 2]);
-      const c3 = clean[i + 3] === '=' ? 0 : B64.indexOf(clean[i + 3]);
-      const n = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
-      if (o < out.length) out[o++] = (n >> 16) & 255;
-      if (o < out.length) out[o++] = (n >> 8) & 255;
-      if (o < out.length) out[o++] = n & 255;
-    }
-    return out;
+    if (typeof figma.base64Decode === 'function') return figma.base64Decode(clean);
+    if (typeof atob === 'function') return Uint8Array.from(atob(clean), (c) => c.charCodeAt(0));
+    if (typeof Buffer === 'function') return new Uint8Array(Buffer.from(clean, 'base64'));
+    throw new Error('no base64 decoder available');
   };
 
   const loadedFonts = new Map();
@@ -148,6 +134,7 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     if (e.offset) out.offset = { x: Number(e.offset.x ?? 0), y: Number(e.offset.y ?? 0) };
     if (e.radius !== undefined) out.radius = Number(e.radius);
     if (e.spread !== undefined) out.spread = Number(e.spread);
+    if (typeof e.showShadowBehindNode === 'boolean') out.showShadowBehindNode = e.showShadowBehindNode;
     if ((out.type === 'DROP_SHADOW' || out.type === 'INNER_SHADOW') && out.showShadowBehindNode === undefined) {
       out.showShadowBehindNode = true;
     }
@@ -237,37 +224,8 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     }
   };
 
-  const childrenOverlapInExport = (childSpecs, parentSpec) => {
-    if (!Array.isArray(childSpecs) || childSpecs.length < 2) return new Set();
-    const absIndices = new Set();
-    const parentW = Math.max(1, Number(parentSpec?.size?.x ?? 0));
-    const parentH = Math.max(1, Number(parentSpec?.size?.y ?? 0));
-    const boxes = childSpecs.map((c, idx) => {
-      if (c?.layoutPositioning === 'ABSOLUTE') absIndices.add(idx);
-      const x = Number(c?.transform?.m02 ?? 0);
-      const y = Number(c?.transform?.m12 ?? 0);
-      const w = Math.max(0, Number(c?.size?.x ?? 0));
-      const h = Math.max(0, Number(c?.size?.y ?? 0));
-      return { x, y, w, h, r: x + w, b: y + h, area: w * h };
-    });
-    for (let i = 0; i < boxes.length; i += 1) {
-      for (let j = i + 1; j < boxes.length; j += 1) {
-        const ix = Math.max(0, Math.min(boxes[i].r, boxes[j].r) - Math.max(boxes[i].x, boxes[j].x));
-        const iy = Math.max(0, Math.min(boxes[i].b, boxes[j].b) - Math.max(boxes[i].y, boxes[j].y));
-        if (ix > 1 && iy > 1) {
-          const iIsBackdrop = parentW > 1 && boxes[i].w >= parentW * 0.85 && boxes[i].h >= parentH * 0.85;
-          const jIsBackdrop = parentW > 1 && boxes[j].w >= parentW * 0.85 && boxes[j].h >= parentH * 0.85;
-          if (iIsBackdrop && !jIsBackdrop) absIndices.add(i);
-          else if (jIsBackdrop && !iIsBackdrop) absIndices.add(j);
-        }
-      }
-    }
-    return absIndices;
-  };
-
   const applyStackLayout = (container, spec, childNodes, childSpecs) => {
     if (!spec.stackMode || !('layoutMode' in container)) return;
-    const absIndices = childrenOverlapInExport(childSpecs, spec);
     try {
       container.layoutMode = spec.stackMode;
       const toSizing = (s) => (s === 'FIXED' ? 'FIXED' : 'AUTO');
@@ -287,7 +245,7 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
         const child = childNodes[idx];
         const cSpec = childSpecs?.[idx];
         if (!child || !cSpec) continue;
-        if (absIndices.has(idx)) {
+        if (cSpec.layoutPositioning === 'ABSOLUTE') {
           try {
             child.layoutPositioning = 'ABSOLUTE';
             child.x = Number(cSpec.transform?.m02 ?? 0);
@@ -1014,66 +972,13 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
     return built;
   };
 
-  const applyInstanceOverrides = async (inst, overrides) => {
-    if (!inst || !overrides || typeof overrides !== 'object') return inst;
-    if (overrides.properties && typeof overrides.properties === 'object' && typeof inst.setProperties === 'function') {
-      const avail = inst.componentProperties && typeof inst.componentProperties === 'object' ? inst.componentProperties : null;
-      const toSet = {};
-      for (const [rawKey, rawVal] of Object.entries(overrides.properties)) {
-        let matchedKey = rawKey;
-        if (avail && !(rawKey in avail)) {
-          const candidate = Object.keys(avail).find((k) => k === rawKey || k.startsWith(`${rawKey}#`));
-          if (candidate) matchedKey = candidate;
-        }
-        toSet[matchedKey] = rawVal;
-      }
-      if (Object.keys(toSet).length > 0) {
-        try {
-          inst.setProperties(toSet);
-        } catch (err) {
-          notes.push(`setProperties warning on ${inst.name}: ${String((err && err.message) || err)}`);
-        }
-      }
-    }
-
-    if (overrides.texts && typeof overrides.texts === 'object') {
-      const textNodes = [];
-      const walkTexts = (n) => {
-        if (!n || typeof n !== 'object') return;
-        if (n.type === 'TEXT') textNodes.push(n);
-        for (const c of n.children ?? []) walkTexts(c);
-      };
-      walkTexts(inst);
-      for (const [targetName, nextChars] of Object.entries(overrides.texts)) {
-        const target = targetName === '*' || targetName === 'default'
-          ? textNodes[0]
-          : (textNodes.find((t) => t.name === targetName) ?? textNodes[0]);
-        if (!target) continue;
-        try {
-          const loaded = await ensureFont(target.fontName);
-          target.fontName = loaded;
-          target.characters = String(nextChars ?? '');
-        } catch (err) {
-          notes.push(`text override warning on ${inst.name}/${targetName}: ${String((err && err.message) || err)}`);
-        }
-      }
-    }
-
-    if (typeof overrides.scale === 'number' && overrides.scale > 0 && overrides.scale !== 1 && typeof inst.rescale === 'function') {
-      try { inst.rescale(overrides.scale); } catch {}
-    } else if (typeof overrides.width === 'number' && typeof overrides.height === 'number' && typeof inst.resize === 'function') {
-      try { inst.resize(Math.max(1, overrides.width), Math.max(1, overrides.height)); } catch {}
-    }
-    return inst;
-  };
-
   return {
     decodeBase64,
+    ensureFont,
     wirePaintToFigma,
     registerImages,
     buildDependencies,
     buildNode,
     installComponentProperties,
-    applyInstanceOverrides,
   };
 };

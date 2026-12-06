@@ -1,4 +1,4 @@
-globalThis.__rtJob = async function (figma) {
+globalThis.__rtJob = async function (figma, options = {}) {
   const TYPE_MAP = {
     RECTANGLE: "ROUNDED_RECTANGLE", COMPONENT: "SYMBOL", COMPONENT_SET: "COMPONENT_SET",
     INSTANCE: "INSTANCE", FRAME: "FRAME", GROUP: "GROUP", TEXT: "TEXT", VECTOR: "VECTOR",
@@ -17,13 +17,11 @@ globalThis.__rtJob = async function (figma) {
 
   const onProgress = typeof globalThis.__rtOnProgress === "function" ? globalThis.__rtOnProgress : null;
   const onImageRaw = typeof globalThis.__rtOnImage === "function" ? globalThis.__rtOnImage : null;
-  const onImages = typeof globalThis.__rtOnImages === "function" ? globalThis.__rtOnImages : null;
   let done = 0;
   let total = 0;
-  let bag = null;
   const progress = () => { if (onProgress) onProgress(done, total); };
   const emitImage = (imageFiles, path, b64) => {
-    if (onImageRaw) onImageRaw(path, b64, bag);
+    if (onImageRaw) onImageRaw(path, b64);
     else imageFiles.push({ path, b64 });
   };
 
@@ -32,7 +30,7 @@ globalThis.__rtJob = async function (figma) {
 
   const numUnits = (u) => {
     const unit = u?.unit;
-    if (unit === "AUTO") return { value: 100, units: "PERCENT" };
+    if (unit === "AUTO") return { units: "AUTO" };
     if (unit === "PIXELS" || unit === "PERCENT") return { value: u.value, units: unit };
     throw new Error(`export-doc: unknown NumberUnits variant ${JSON.stringify(u)}`);
   };
@@ -44,7 +42,9 @@ globalThis.__rtJob = async function (figma) {
       if (e.offset) out.offset = { x: e.offset.x, y: e.offset.y };
       if (e.radius !== undefined) out.radius = e.radius;
       if (e.spread !== undefined) out.spread = e.spread;
-      if (e.type === "DROP_SHADOW" || e.type === "INNER_SHADOW") out.showShadowBehindNode = true;
+      if (e.type === "DROP_SHADOW" || e.type === "INNER_SHADOW") {
+        out.showShadowBehindNode = typeof e.showShadowBehindNode === "boolean" ? e.showShadowBehindNode : true;
+      }
       return out;
     });
   const relative = (p, c) => {
@@ -67,6 +67,7 @@ globalThis.__rtJob = async function (figma) {
     const setOf = new Map();
     const emitted = new Set();
     const rasterNodes = [];
+    const unsupported = [];
 
     const RASTER_TYPES = new Set(["VECTOR", "ELLIPSE", "STAR", "POLYGON", "LINE", "BOOLEAN_OPERATION"]);
     const visibleFill = (n) => (n.fills ?? []).some((p) => p && p.visible !== false && p.type);
@@ -76,6 +77,7 @@ globalThis.__rtJob = async function (figma) {
       return [n.cornerRadius];
     };
     const needsRaster = (n) => {
+      if (options?.disableRaster) return false;
       if (RASTER_TYPES.has(n.type)) return true;
       if (!["RECTANGLE", "FRAME"].includes(n.type)) return false;
       return visibleFill(n) && radiiOf(n).some((r) => typeof r === "number" && r > 0);
@@ -136,7 +138,7 @@ globalThis.__rtJob = async function (figma) {
     const membersOf = (n) => {
       const d = {};
       d.type = TYPE_MAP[n.type] ?? n.type;
-      if (!TYPE_MAP[n.type]) lose(n.id, "type", n.type);
+      if (!TYPE_MAP[n.type]) unsupported.push({ id: n.id, member: "type", detail: n.type });
       d.name = n.name;
       if ("relativeTransform" in n && n.relativeTransform) {
         const pa = n.parent && "absoluteTransform" in n.parent ? n.parent.absoluteTransform : null;
@@ -145,6 +147,7 @@ globalThis.__rtJob = async function (figma) {
       }
       if (n.width !== undefined && n.height !== undefined) d.size = { x: n.width, y: n.height };
       if (n.opacity !== undefined) d.opacity = n.opacity;
+      if (typeof n.blendMode === "string") d.blendMode = n.blendMode;
       if (n.visible !== undefined) d.visible = n.visible;
       if (n.locked) d.locked = true;
       if (Array.isArray(n.fills)) d.fillPaints = n.fills.map(mapPaint).filter(Boolean);
@@ -158,6 +161,8 @@ globalThis.__rtJob = async function (figma) {
       } else if (n.strokeWeight !== undefined) d.strokeWeight = n.strokeWeight;
       if (n.strokeAlign) d.strokeAlign = n.strokeAlign;
       if (n.strokeJoin) d.strokeJoin = n.strokeJoin;
+      if (typeof n.strokeCap === "string") d.strokeCap = n.strokeCap;
+      if (typeof n.strokeMiterLimit === "number") d.strokeMiterLimit = n.strokeMiterLimit;
       if (Array.isArray(n.dashPattern) && n.dashPattern.length) d.dashPattern = n.dashPattern;
       if (Array.isArray(n.effects)) d.effects = mapEffects(n.effects);
       if (n.cornerRadius === figma.mixed) d.rectangleCornerRadiiIndependent = true;
@@ -168,9 +173,21 @@ globalThis.__rtJob = async function (figma) {
       if (n.constraints) { d.horizontalConstraint = n.constraints.horizontal; d.verticalConstraint = n.constraints.vertical; }
       if ("clipsContent" in n) d.frameMaskDisabled = n.clipsContent === false;
       if ("isMask" in n) { d.mask = n.isMask === true; if (n.isMask && n.maskType) d.maskType = n.maskType; }
+      if (typeof n.layoutPositioning === "string") d.layoutPositioning = n.layoutPositioning;
+      if (typeof n.layoutGrow === "number") d.layoutGrow = n.layoutGrow;
+      if (typeof n.layoutAlign === "string") d.layoutAlign = n.layoutAlign;
+      if (typeof n.layoutSizingHorizontal === "string") d.layoutSizingHorizontal = n.layoutSizingHorizontal;
+      if (typeof n.layoutSizingVertical === "string") d.layoutSizingVertical = n.layoutSizingVertical;
+      if (typeof n.minWidth === "number") d.minWidth = n.minWidth;
+      if (typeof n.maxWidth === "number") d.maxWidth = n.maxWidth;
+      if (typeof n.minHeight === "number") d.minHeight = n.minHeight;
+      if (typeof n.maxHeight === "number") d.maxHeight = n.maxHeight;
+      if (typeof n.overflowDirection === "string") d.overflowDirection = n.overflowDirection;
       if ("layoutMode" in n && n.layoutMode && n.layoutMode !== "NONE") {
         d.stackMode = n.layoutMode;
         if (n.itemSpacing !== undefined) d.stackSpacing = n.itemSpacing;
+        if (n.layoutWrap !== undefined) d.layoutWrap = n.layoutWrap;
+        if (n.counterAxisSpacing !== undefined && n.counterAxisSpacing !== null) d.counterAxisSpacing = n.counterAxisSpacing;
         if (n.primaryAxisAlignItems) d.stackPrimaryAlignItems = n.primaryAxisAlignItems;
         if (n.counterAxisAlignItems) d.stackCounterAlignItems = n.counterAxisAlignItems;
         const SIZE_MAP = { FIXED: "FIXED", AUTO: "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE" };
@@ -181,6 +198,12 @@ globalThis.__rtJob = async function (figma) {
         if (n.paddingBottom !== undefined) d.stackPaddingBottom = n.paddingBottom;
         if (n.paddingRight !== undefined) d.stackPaddingRight = n.paddingRight;
       }
+      if (n.arcData) d.arcData = n.arcData;
+      if (typeof n.pointCount === "number") d.pointCount = n.pointCount;
+      if (typeof n.innerRadius === "number") d.innerRadius = n.innerRadius;
+      try { if (n.componentPropertyDefinitions) d.componentPropertyDefinitions = n.componentPropertyDefinitions; } catch {}
+      try { if (n.componentPropertyReferences) d.componentPropertyReferences = n.componentPropertyReferences; } catch {}
+      try { if (n.componentProperties) d.componentProperties = n.componentProperties; } catch {}
       if (n.type === "TEXT") {
         const chars = n.characters ?? "";
         d.textData = {
@@ -188,6 +211,9 @@ globalThis.__rtJob = async function (figma) {
           lines: chars.split("\n").map(() => ({ lineType: "PLAIN", styleId: 0, indentationLevel: 0,
             sourceDirectionality: "AUTO", listStartOffset: 0, isFirstLineOfList: false })),
         };
+        if (typeof n.paragraphIndent === "number") d.paragraphIndent = n.paragraphIndent;
+        if (typeof n.paragraphSpacing === "number") d.paragraphSpacing = n.paragraphSpacing;
+        if (typeof n.textDecoration === "string") d.textDecoration = n.textDecoration;
         const RANGED = {
           fontName: (v) => ({ family: v.family, style: v.style, postscript: `${v.family}-${v.style.replace(/\s+/g, "")}` }),
           fontSize: (v) => v,
@@ -307,7 +333,6 @@ globalThis.__rtJob = async function (figma) {
     const imageTotal = Object.keys(images).length;
     total += imageTotal;
     progress();
-    let imageDone = 0;
     for (const h of Object.keys(images)) {
       const img = figma.getImageByHash(h);
       if (!img) lose(`image ${h}`, "bytes", "getImageByHash returned null");
@@ -315,8 +340,6 @@ globalThis.__rtJob = async function (figma) {
       try { bytes = await img.getBytesAsync(); } catch (e) { lose(`image ${h}`, "bytes", e.message); }
       images[h] = `images/${h}${extOf(bytes)}`;
       emitImage(imageFiles, images[h], figma.base64Encode(bytes));
-      imageDone += 1;
-      if (onImages) onImages(imageDone, imageTotal);
       done += 1;
       progress();
     }
@@ -325,7 +348,6 @@ globalThis.__rtJob = async function (figma) {
     const rasterTotal = rasterNodes.length;
     total += rasterTotal;
     progress();
-    let rasterDone = 0;
     for (const entry of rasterNodes) {
       const n = entry.node ?? entry, key = entry.key ?? n.id;
       let node = n, clone = null;
@@ -341,8 +363,6 @@ globalThis.__rtJob = async function (figma) {
       const p = `rasters/${key.replace(/[:;]/g, "-")}.png`;
       emitImage(imageFiles, p, figma.base64Encode(bytes));
       rasters[key] = p;
-      rasterDone += 1;
-      if (onImages) onImages(rasterDone, rasterTotal);
       done += 1;
       progress();
     }
@@ -387,7 +407,7 @@ globalThis.__rtJob = async function (figma) {
       children.push({ id: "0:dependencies", type: "CANVAS", name: "Internal Only Canvas", children: deps });
 
     return {
-      children, images, rasters, previews, imageFiles,
+      children, images, rasters, previews, imageFiles, unsupported,
       masterIds: [...masters.keys()],
       selection: exportedFlat.map((r) => r.id),
     };
@@ -398,6 +418,7 @@ globalThis.__rtJob = async function (figma) {
     document: { id: "0:0", type: "DOCUMENT", name: figma.root.name, children: r.children },
     images: r.images,
     ...(Object.keys(r.rasters).length ? { rasters: r.rasters } : {}),
+    ...(r.unsupported?.length ? { unsupported: r.unsupported } : {}),
     _origin: {
       kind: "plugin", fileKey, fileKeySource, capturedAt: new Date().toISOString(),
       ...(fileKeyError ? { fileKeyError } : {}),
@@ -416,30 +437,13 @@ globalThis.__rtJob = async function (figma) {
 
   if (payload.scope === "document") {
     const allPages = [...figma.root.children];
-    const chosen = payload.pageIds && payload.pageIds.length
-      ? allPages.filter((p) => payload.pageIds.includes(p.id))
-      : allPages;
-    if (!chosen.length) lose("pages", "scope", "no pages selected");
     const inputs = [];
-    for (const page of chosen) {
+    for (const page of allPages) {
       if (page !== figma.currentPage) await page.loadAsync();
       inputs.push({ id: page.id, name: page.name, roots: [...page.children] });
     }
     total = inputs.reduce((a, input) => a + input.roots.reduce((x, r) => x + sizeOf(r), 0), 0);
     progress();
-    if (payload.out === "split") {
-      const docs = [];
-      for (const input of inputs) {
-        bag = input.id;
-        done = 0;
-        total = input.roots.reduce((x, r) => x + sizeOf(r), 0);
-        progress();
-        const r = await extractScope([input], false);
-        docs.push({ bag: input.id, doc: assemble(r, { scope: "page", pages: [{ id: input.id, name: input.name }] }) });
-      }
-      return { split: true, docs };
-    }
-    bag = null;
     const r = await extractScope(inputs, false);
     return assemble(r, { scope: "document", pages: inputs.map((i) => ({ id: i.id, name: i.name })) });
   }
@@ -470,9 +474,9 @@ globalThis.__rtJob = async function (figma) {
   }
   const exported = roots.length ? roots : [...figma.currentPage.children];
   const previewEst = scope === "page" ? 0 : exported.reduce((a, r) => a + previewsOf(r) + 1, 0);
+  bag: null;
   total = exported.reduce((a, r) => a + sizeOf(r), 0) + previewEst;
   progress();
-  bag = null;
   const input = { id: figma.currentPage.id, name: figma.currentPage.name, roots: exported };
   const r = await extractScope([input], scope !== "page");
   return assemble(r, { scope });

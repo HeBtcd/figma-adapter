@@ -38,14 +38,9 @@ function parseArgs(argv) {
   return args;
 }
 function buildReadOnlyExportJobSource(rawJobSource) {
-  const target = "const needsRaster = (n) => {";
-  if (!rawJobSource.includes(target)) {
-    throw new Error("upstream export-doc.mjs missing expected needsRaster guard anchor");
+  if (typeof rawJobSource !== "string" || !rawJobSource.includes("__rtJob")) {
+    throw new Error("upstream export-doc.mjs missing expected globalThis.__rtJob definition");
   }
-  const patched = rawJobSource.replace(
-    target,
-    "const needsRaster = () => false;\n    const _disabledNeedsRaster = (n) => {"
-  );
   const prologue = [
     "for (let i = 0; i < 60; i++) {",
     "  try { window.__figmaPluginApi.root.children; break; } catch (e) { await new Promise((r) => setTimeout(r, 1000)); }",
@@ -53,9 +48,9 @@ function buildReadOnlyExportJobSource(rawJobSource) {
     "await window.__figmaPluginApi.loadAllPagesAsync();"
   ].join("\n");
   return `(async () => {
-${patched}
+${rawJobSource}
 ${prologue}
-return await globalThis.__rtJob(window.__figmaPluginApi);
+return await globalThis.__rtJob(window.__figmaPluginApi, { disableRaster: true });
 })()`;
 }
 function resolveSelections(index, tokens) {
@@ -140,12 +135,13 @@ function mergeTwoDesignDocs(baseDoc, nextDoc) {
       }
     }
   }
+  const mergedUnsupported = [...baseDoc.unsupported ?? [], ...nextDoc.unsupported ?? []];
   return {
     ...baseDoc,
     document: { ...baseDoc.document, children: Array.from(basePages.values()) },
     images: { ...baseDoc.images ?? {}, ...nextDoc.images ?? {} },
     _imageFiles: [...baseDoc._imageFiles ?? [], ...nextDoc._imageFiles ?? []],
-    _losses: [...baseDoc._losses ?? [], ...nextDoc._losses ?? []],
+    ...(mergedUnsupported.length ? { unsupported: mergedUnsupported } : {}),
     _origin: {
       ...baseDoc._origin ?? {},
       selection: Array.from(new Set([...baseDoc._origin?.selection ?? [], ...nextDoc._origin?.selection ?? []])),
@@ -240,13 +236,13 @@ async function pull(options) {
       designPath: `${fileKey}/design.json`,
       assetsCount: writtenAssets.length,
       components: exportedComponents,
-      losses: cleanDoc._losses ?? []
+      unsupported: cleanDoc.unsupported ?? []
     });
   }
   const manifest = {
     schema: "component-restore-bundle/1",
     generatedAt: (new Date()).toISOString(),
-    exporter: "figma-adapter/plugin/src/export-doc.mjs (read-only needsRaster=false)",
+    exporter: "figma-adapter/plugin/src/export-doc.mjs (read-only disableRaster=true)",
     sources: manifestSources,
     skipped: allSkipped
   };

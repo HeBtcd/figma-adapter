@@ -15,8 +15,6 @@ export function reduce(panel, ev) {
       return panel.k === "idle" || panel.k === "failed" ? { k: "running", done: 0, total: 0 } : panel;
     case "progress":
       return panel.k === "running" ? { k: "running", done: ev.done, total: ev.total } : panel;
-    case "images":
-      return panel.k === "running" ? { ...panel, image: { done: ev.done, total: ev.total } } : panel;
     case "done":
       return panel.k === "running" ? { k: "saved" } : panel;
     case "fail":

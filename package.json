@@ -1,34 +1,31 @@
 {
   "name": "figma-adapter",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "private": true,
-  "peerDependencies": {
-    "roundtrip": "^6.0.0"
-  },
-  "peerDependenciesMeta": {
-    "roundtrip": {
-      "optional": true
-    }
-  },
   "repository": {
     "type": "git",
     "url": "https://github.com/HeBtcd/figma-adapter"
   },
   "engines": {
-    "node": ">=22.15"
+    "node": ">=22.11.0"
   },
   "type": "module",
+  "exports": {
+    ".": "./restore/index.mjs",
+    "./restore/*": "./restore/*",
+    "./translator/*": "./translator/*",
+    "./package.json": "./package.json"
+  },
   "scripts": {
-    "test": "node --test translator/e2e.test.mjs restore/bundle-deps.test.mjs restore/restore.test.mjs restore/restore-contract.test.mjs"
+    "build": "node build/bundles.mjs && node plugin/build.mjs",
+    "test": "node --test translator/e2e.test.mjs restore/restore.test.mjs restore/restore-contract.test.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
   },
   "dependencies": {
-    "@figit/fig-kiwi": "0.2.0",
-    "@open-pencil/kiwi": "0.16.0",
-    "kiwi-schema": "0.5.0",
-    "openfig-core": "^0.4.1"
+    "figma-format": "github:HeBtcd/figma-format#v0.2.0",
+    "figma-headless": "github:HeBtcd/figma-headless#v0.3.0"
   }
 }

@@ -1,35 +1,15 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseFig, parseFigBinary, nodeId, resolveVectorNodePaths } from "openfig-core";
+import { parseFigWithFormat, nodeId } from "./fig-codec.mjs";
 import { NON_VIEW, ALIAS, PROJ_CODEC, PAINT_MEMBERS } from "./member-rules.mjs";
-import { hex, makeDecode } from "./document-library.mjs";
+import { hex, makeDecode, makeResolvedGeo } from "./document-library.mjs";
 
 export function fig2design(inPath, outPath, { coverage: COV_PATH } = {}) {
   const figBytes = new Uint8Array(readFileSync(inPath));
-  const doc = figBytes.slice(0, 8).every((b, i) => b === "fig-kiwi".charCodeAt(i))
-    ? parseFigBinary(figBytes)
-    : parseFig(figBytes);
+  const doc = parseFigWithFormat(figBytes);
 
-  const geoCache = new WeakMap();
-  const resolvedGeo = (n) => {
-    if (!geoCache.has(n)) {
-      const has = Array.isArray(n.fillGeometry) || Array.isArray(n.strokeGeometry);
-      if (!has) geoCache.set(n, { fill: [], stroke: [] });
-      else {
-        const r = resolveVectorNodePaths(doc, n);
-        const one = (p) => ({
-          path: p.svgPath,
-          windingRule: p.windingRule === "ODD" ? "EVENODD" : "NONZERO",
-          overrideID: p.styleID || 0,
-        });
-        geoCache.set(n, { fill: r.fill.map(one), stroke: r.stroke.map(one) });
-      }
-    }
-    return geoCache.get(n);
-  };
-
-  const DECODE = makeDecode(resolvedGeo);
+  const DECODE = makeDecode(makeResolvedGeo(doc));
 
   const positionOf = (n) => String(n.parentIndex?.position ?? "");
   const kidsOf = (n) =>

@@ -38,7 +38,7 @@ export async function buildBundle(name, outfile = BUNDLES[name]?.out) {
     minify: true,
     platform: "node",
     format: "esm",
-    target: "node20",
+    target: "node22",
     legalComments: "none",
     logLevel: "warning",
   });

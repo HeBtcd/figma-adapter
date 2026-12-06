@@ -1,14 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
 import vm from 'node:vm';
 import * as codec from './index.mjs';
-
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const RESTORE_BUNDLE_DIR = join(REPO_ROOT, 'build', 'multi-index', 'restore-demo', 'bundle');
 
 function makeSyntheticDesignDoc() {
   return {
@@ -379,226 +375,6 @@ function makeSyntheticDesignDoc() {
   };
 }
 
-function collectKinds(node, out = new Set()) {
-  if (!node) return out;
-  out.add(node.kind);
-  for (const child of node.children ?? []) collectKinds(child, out);
-  return out;
-}
-
-test('restore exports public codec and CUI API', () => {
-  assert.equal(typeof codec.pull, 'function');
-  assert.equal(typeof codec.push, 'function');
-  assert.equal(typeof codec.createRestorePlan, 'function');
-  assert.equal(typeof codec.figmaDeepLink, 'function');
-  assert.equal(typeof codec.liftDesignToCui, 'function');
-  assert.equal(typeof codec.lowerCuiToDesign, 'function');
-  assert.equal(typeof codec.parseCuiDoc, 'function');
-  assert.equal(codec.CUI_SCHEMA, 'cui/1');
-  assert.equal(codec.CUI_NODE_KINDS.length, 12);
-});
-
-test('liftDesignToCui covers closed UI basis and roundtrips synthetic design.json deterministically', () => {
-  const original = makeSyntheticDesignDoc();
-  const snapshotBefore = JSON.stringify(original);
-
-  const cui1 = codec.liftDesignToCui(original);
-  const cui2 = codec.liftDesignToCui(original);
-  assert.equal(JSON.stringify(cui1), JSON.stringify(cui2));
-  assert.equal(JSON.stringify(original), snapshotBefore, 'input designDoc must not be mutated');
-
-  const parsed = codec.parseCuiDoc(cui1);
-  assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
-
-  const seenKinds = new Set();
-  for (const page of cui1.pages) {
-    for (const root of page.children) collectKinds(root, seenKinds);
-  }
-  for (const expectedKind of codec.CUI_NODE_KINDS) {
-    assert.ok(seenKinds.has(expectedKind), `missing expected CUI kind: ${expectedKind}`);
-  }
-
-  const buttonSet = cui1.pages[0].children[0];
-  assert.equal(buttonSet.kind, 'StateAxis');
-  assert.deepEqual(buttonSet.stateAxes.axes, [
-    { name: 'State', values: ['Idle'] },
-    { name: 'Size', values: ['Medium'] },
-  ]);
-
-  const variant = buttonSet.children[0];
-  assert.equal(variant.kind, 'Component');
-  assert.deepEqual(variant.component.variantProps, { State: 'Idle', Size: 'Medium' });
-  assert.deepEqual(variant.nineSlice, { left: 12, right: 12, top: 8, bottom: 8, centerMode: 'STRETCH' });
-  assert.deepEqual(variant.style.cornerRadius, { topLeft: 8, topRight: 8, bottomRight: 4, bottomLeft: 4 });
-  assert.equal(variant.layout.primarySizing, 'HUG');
-
-  const label = variant.children[1];
-  assert.equal(label.kind, 'Text');
-  assert.equal(label.richText.characters, 'Click Me');
-  assert.equal(label.richText.segments.length, 2);
-
-  const lowered = codec.lowerCuiToDesign(cui1);
-  assert.deepEqual(lowered, original);
-});
-
-test('lowerCuiToDesign honors canonical CUI mutations and synthesizes design.json from pure cui/1', () => {
-  const cui = codec.liftDesignToCui(makeSyntheticDesignDoc());
-  const label = cui.pages[0].children[0].children[0].children[1];
-  label.name = 'UpdatedLabel';
-  label.richText.characters = 'Submit';
-  label.layout.x = 52;
-  label.layout.width = 120;
-  label.paints.fills[0].color = { r: 0.1, g: 0.2, b: 0.3, a: 1 };
-
-  const lowered = codec.lowerCuiToDesign(cui);
-  const loweredLabel = lowered.document.children[0].children[0].children[0].children[1];
-  assert.equal(loweredLabel.name, 'UpdatedLabel');
-  assert.equal(loweredLabel.textData.characters, 'Submit');
-  assert.equal(loweredLabel.transform.m02, 52);
-  assert.equal(loweredLabel.size.x, 120);
-  assert.deepEqual(loweredLabel.fillPaints[0].color, { r: 0.1, g: 0.2, b: 0.3, a: 1 });
-
-  const pureCui = {
-    schema: 'cui/1',
-    name: 'Pure Authoring Doc',
-    pages: [
-      {
-        id: '0:1',
-        name: 'Page 1',
-        children: [
-          {
-            id: '1:1',
-            kind: 'Stack',
-            name: 'Card',
-            visible: true,
-            layout: {
-              x: 10,
-              y: 20,
-              width: 240,
-              height: 120,
-              mode: 'VERTICAL',
-              spacing: 8,
-              padding: { top: 12, right: 12, bottom: 12, left: 12 },
-              primarySizing: 'HUG',
-              counterSizing: 'FIXED',
-            },
-            style: { opacity: 1, cornerRadius: 10 },
-            paints: {
-              fills: [{ type: 'SOLID', visible: true, opacity: 1, blendMode: 'NORMAL', color: { r: 1, g: 1, b: 1, a: 1 } }],
-              strokes: [],
-            },
-            nineSlice: { left: 8, right: 8, top: 8, bottom: 8 },
-            children: [
-              {
-                id: '1:2',
-                kind: 'Image',
-                name: 'Hero',
-                visible: true,
-                layout: { x: 0, y: 0, width: 216, height: 64 },
-                image: { hash: 'hero-img', scaleMode: 'FILL' },
-                children: [],
-              },
-              {
-                id: '1:3',
-                kind: 'Text',
-                name: 'Title',
-                visible: true,
-                layout: { x: 0, y: 72, width: 216, height: 24 },
-                richText: {
-                  characters: 'Hello CUI',
-                  font: { family: 'Inter', style: 'Bold' },
-                  fontSize: 18,
-                  lineHeight: { value: 24, unit: 'PIXELS' },
-                },
-                children: [],
-              },
-            ],
-          },
-        ],
-      },
-    ],
-  };
-
-  assert.equal(codec.parseCuiDoc(pureCui).ok, true);
-  const synthesizedDesign = codec.lowerCuiToDesign(pureCui);
-  const stackNode = synthesizedDesign.document.children[0].children[0];
-  assert.equal(stackNode.type, 'FRAME');
-  assert.equal(stackNode.stackMode, 'VERTICAL');
-  assert.equal(stackNode.stackPrimarySizing, 'RESIZE_TO_FIT_WITH_IMPLICIT_SIZE');
-  assert.deepEqual(stackNode.nineSlice, { left: 8, right: 8, top: 8, bottom: 8 });
-  assert.equal(stackNode.children[0].type, 'ROUNDED_RECTANGLE');
-  assert.equal(stackNode.children[0].fillPaints[0].image.hash, 'hero-img');
-  assert.equal(stackNode.children[1].type, 'TEXT');
-  assert.equal(stackNode.children[1].textData.characters, 'Hello CUI');
-
-  const planCheck = codec.createRestorePlan({
-    schema: codec.RESTORE_BUNDLE_SCHEMA,
-    sources: [{ fileKey: 'src-file', scope: 'common', name: 'Pure', designDoc: synthesizedDesign }],
-  }, { targetFileKey: 'copy-file' });
-  assert.equal(planCheck.ok, true, JSON.stringify(planCheck.errors));
-
-  const relifted = codec.liftDesignToCui(synthesizedDesign);
-  assert.equal(relifted.pages[0].children[0].kind, 'Stack');
-  assert.equal(relifted.pages[0].children[0].children[0].kind, 'Image');
-  assert.equal(relifted.pages[0].children[0].children[1].kind, 'Text');
-});
-
-test('parseCuiDoc rejects invalid cui/1 documents cleanly without throwing', () => {
-  assert.equal(codec.parseCuiDoc(null).ok, false);
-  assert.equal(codec.parseCuiDoc({ schema: 'wrong/1', name: 'x', pages: [] }).ok, false);
-  const badKind = codec.parseCuiDoc({
-    schema: 'cui/1',
-    name: 'Bad',
-    pages: [{ id: '0:1', name: 'P', children: [{ id: '1:1', kind: 'UnknownWidget', name: 'W' }] }],
-  });
-  assert.equal(badKind.ok, false);
-  assert.ok(badKind.errors.some((e) => e.includes('kind')));
-});
-
-function findRealBundleDesigns() {
-  if (!existsSync(RESTORE_BUNDLE_DIR)) return [];
-  const results = [];
-  for (const entry of readdirSync(RESTORE_BUNDLE_DIR, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
-    const designPath = join(RESTORE_BUNDLE_DIR, entry.name, 'design.json');
-    if (existsSync(designPath)) results.push({ fileKey: entry.name, designPath });
-  }
-  return results;
-}
-
-const realDesigns = findRealBundleDesigns();
-
-test(
-  'real exported restore-demo design.json files roundtrip deterministically through cui/1',
-  { skip: realDesigns.length === 0 ? 'build/multi-index/restore-demo/bundle/*/design.json not present on disk' : false },
-  () => {
-    for (const { fileKey, designPath } of realDesigns) {
-      const original = JSON.parse(readFileSync(designPath, 'utf8'));
-
-      const cuiA = codec.liftDesignToCui(original);
-      const cuiB = codec.liftDesignToCui(original);
-      assert.equal(JSON.stringify(cuiA), JSON.stringify(cuiB), `${fileKey}: liftDesignToCui must be deterministic`);
-
-      const parsed = codec.parseCuiDoc(cuiA);
-      assert.equal(parsed.ok, true, `${fileKey}: parseCuiDoc failed: ${JSON.stringify(parsed.errors)}`);
-
-      const lowered = codec.lowerCuiToDesign(cuiA);
-      assert.deepEqual(lowered, original, `${fileKey}: design.json -> cui/1 -> design.json mismatch`);
-
-      const planOrig = codec.createRestorePlan({
-        schema: codec.RESTORE_BUNDLE_SCHEMA,
-        sources: [{ fileKey, scope: 'common', name: fileKey, designDoc: original }],
-      }, { targetFileKey: 'verify-copy-key' });
-      const planLowered = codec.createRestorePlan({
-        schema: codec.RESTORE_BUNDLE_SCHEMA,
-        sources: [{ fileKey, scope: 'common', name: fileKey, designDoc: lowered }],
-      }, { targetFileKey: 'verify-copy-key' });
-      assert.equal(planOrig.ok, true);
-      assert.deepEqual(planLowered, planOrig, `${fileKey}: restore plan must match after roundtrip`);
-    }
-  },
-);
-
 function createMockFigmaEnv() {
   let seq = 1;
   const createdImages = [];
@@ -756,6 +532,7 @@ function createMockFigmaEnv() {
     loadFontAsync: async (font) => {
       loadedFonts.push(font);
     },
+    base64Decode: (b64) => new Uint8Array(Buffer.from(b64, 'base64')),
     base64Encode: (bytes) => Buffer.from(bytes).toString('base64'),
   };
   return { figma, createdImages, loadedFonts };
@@ -882,38 +659,63 @@ test('Contract A: node-builder.browser.js builds images, dependencies, nodes, an
   assert.equal(jobResult.readback.restoredComponentProperties, 3);
 });
 
-test('Contract A: applyInstanceOverrides safely updates variant properties, nested text layers, and scale', async () => {
-  const env = createMockFigmaEnv();
-  const builderSource = readFileSync(codec.NODE_BUILDER_BROWSER_PATH, 'utf8');
-  const sandbox = {};
-  sandbox.globalThis = sandbox;
-  vm.runInNewContext(builderSource, sandbox);
+test('restore exports canonical codec API without removed CUI or bridge symbols', () => {
+  assert.equal(typeof codec.pull, 'function');
+  assert.equal(typeof codec.push, 'function');
+  assert.equal(typeof codec.createRestorePlan, 'function');
+  assert.equal(typeof codec.toposortDependencies, 'function');
+  assert.equal(typeof codec.figmaDeepLink, 'function');
+  for (const removed of ['CUI_SCHEMA', 'CUI_NODE_KINDS', 'liftDesignToCui', 'lowerCuiToDesign', 'parseCuiDoc', 'orderBundleBuildGraph', 'resolveTransitiveRootMasters']) {
+    assert.equal(codec[removed], undefined);
+  }
+});
 
-  const notes = [];
-  const builder = sandbox.__figmaCodecBuild(env.figma, { notes, stats: {} });
-  const comp = env.figma.createComponent();
-  comp.name = 'ActionButton';
-  const label = env.figma.createText();
-  label.name = 'Label';
-  label.characters = 'Default';
-  comp.appendChild(label);
+test('toposortDependencies orders componentId, symbolId, symbolData.symbolID, overriddenSymbolID and detects cycles', () => {
+  const leafA = { id: '1:1', type: 'COMPONENT', name: 'LeafA', children: [] };
+  const leafB = { id: '1:2', type: 'COMPONENT', name: 'LeafB', children: [] };
+  const leafC = { id: '1:3', type: 'COMPONENT', name: 'LeafC', children: [] };
+  const leafD = { id: '1:4', type: 'COMPONENT', name: 'LeafD', children: [] };
+  const midBySymbolId = {
+    id: '2:1',
+    type: 'COMPONENT',
+    name: 'MidSymbolId',
+    children: [{ id: '2:2', type: 'INSTANCE', symbolId: '1:1' }],
+  };
+  const midBySymbolData = {
+    id: '2:3',
+    type: 'COMPONENT',
+    name: 'MidSymbolData',
+    children: [
+      { id: '2:4', type: 'INSTANCE', symbolData: { symbolID: { sessionID: 1, localID: 2 } } },
+      { id: '2:5', type: 'INSTANCE', symbolData: { symbolOverrides: [{ overriddenSymbolID: { sessionID: 1, localID: 3 } }] } },
+    ],
+  };
+  const topByComponentId = {
+    id: '3:1',
+    type: 'COMPONENT',
+    name: 'TopComponentId',
+    children: [
+      { id: '3:2', type: 'INSTANCE', componentId: '2:1' },
+      { id: '3:3', type: 'INSTANCE', componentId: '2:3' },
+      { id: '3:4', type: 'INSTANCE', symbolData: { symbolID: '1:4' } },
+    ],
+  };
 
-  const inst = comp.createInstance();
-  let setPropsCalledWith = null;
-  let rescaled = null;
-  inst.componentProperties = { 'State#1:0': { value: 'Idle', type: 'VARIANT' } };
-  inst.setProperties = (obj) => { setPropsCalledWith = obj; };
-  inst.rescale = (s) => { rescaled = s; };
+  const result = codec.toposortDependencies([topByComponentId, midBySymbolData, midBySymbolId, leafD, leafC, leafB, leafA]);
+  assert.deepEqual(result.cycles, []);
+  const pos = new Map(result.ordered.map((n, idx) => [n.id, idx]));
+  assert.ok(pos.get('1:1') < pos.get('2:1'));
+  assert.ok(pos.get('1:2') < pos.get('2:3'));
+  assert.ok(pos.get('1:3') < pos.get('2:3'));
+  assert.ok(pos.get('1:4') < pos.get('3:1'));
+  assert.ok(pos.get('2:1') < pos.get('3:1'));
+  assert.ok(pos.get('2:3') < pos.get('3:1'));
 
-  await builder.applyInstanceOverrides(inst, {
-    properties: { State: 'Hover' },
-    texts: { Label: 'Apply Changes' },
-    scale: 0.75,
-  });
-
-  assert.deepEqual(JSON.parse(JSON.stringify(setPropsCalledWith)), { 'State#1:0': 'Hover' });
-  assert.equal(inst.children[0].characters, 'Apply Changes');
-  assert.equal(rescaled, 0.75);
+  const cycA = { id: '9:1', type: 'COMPONENT', children: [{ id: '9:2', type: 'INSTANCE', symbolId: '9:3' }] };
+  const cycB = { id: '9:3', type: 'COMPONENT', children: [{ id: '9:4', type: 'INSTANCE', componentId: '9:1' }] };
+  const cycleResult = codec.toposortDependencies([cycA, cycB]);
+  assert.equal(cycleResult.cycles.length, 1);
+  assert.equal(cycleResult.ordered.length, 2);
 });
 
 test('Contract A: symbol overrides resolve multi-level guidPaths via overrideKey after nested swap', async () => {
@@ -1068,18 +870,3 @@ test('Contract B: loadRestoreBundle loads synthetic bundles cleanly and reports 
     rmSync(tmp, { recursive: true, force: true });
   }
 });
-
-test(
-  'Contract B: loadRestoreBundle loads real restore-demo bundle on disk',
-  { skip: realDesigns.length === 0 ? 'build/multi-index/restore-demo/bundle not present on disk' : false },
-  () => {
-    const loaded = codec.loadRestoreBundle(RESTORE_BUNDLE_DIR);
-    assert.equal(loaded.ok, true, JSON.stringify(loaded.errors));
-    assert.equal(loaded.bundle.sources.length, realDesigns.length);
-    for (const src of loaded.bundle.sources) {
-      assert.ok(src.roots.length > 0);
-      assert.ok(Object.keys(src.rootByNodeId).length === src.roots.length);
-      assert.ok(Object.keys(src.imagesB64).length > 0);
-    }
-  },
-);

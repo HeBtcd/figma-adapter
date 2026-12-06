@@ -1,14 +1,16 @@
-import { readFileSync, mkdirSync, openSync, writeSync, closeSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { inflateRawSync } from "node:zlib";
-import { resolveVectorNodePaths } from "openfig-core";
-import { decodeBinarySchema } from "kiwi-schema";
+import { decodeSchemaChunk } from "./fig-codec.mjs";
 import { PROJ_CODEC, PAINT_MEMBERS, IMAGE_REF_MEMBERS } from "./member-rules.mjs";
-import { IDENT, guidStr, mul, bboxOf, makeDecode, hex } from "./document-library.mjs";
+import { IDENT, guidStr, mul, bboxOf, makeDecode, makeResolvedGeo, hex } from "./document-library.mjs";
+import NAME_RULES_JSON from "./name.json" with { type: "json" };
+import RESCALE_JSON from "./rescale.json" with { type: "json" };
+import STYLE_JSON from "./style.json" with { type: "json" };
 
 
-export function resolveDesign(design) {
+export function resolveDesign(designInput) {
+  const design = structuredClone(designInput);
   const documentNode = design.document && design.document.type === "DOCUMENT" ? design.document : design;
   const FIG = design._fig ?? {};
   const UNCOV = FIG.uncovered ?? {};
@@ -20,7 +22,7 @@ export function resolveDesign(design) {
       if (!byNorm) {
         byNorm = new Map();
         if (FIG.schemaChunk) {
-          const node = decodeBinarySchema(inflateRawSync(Buffer.from(FIG.schemaChunk, "base64"))).definitions.find((d) => d.name === "NodeChange");
+          const node = decodeSchemaChunk(Buffer.from(FIG.schemaChunk, "base64")).definitions.find((d) => d.name === "NodeChange");
           for (const f of node?.fields ?? []) byNorm.set(norm(f.name), f.name);
         }
       }
@@ -30,26 +32,9 @@ export function resolveDesign(design) {
 
   const blobBytes = (FIG.blobs ?? []).map((s) => new Uint8Array(Buffer.from(s, "base64")));
   const pseudoDoc = { nodes: [], message: { blobs: blobBytes.map((bytes) => ({ bytes })) } };
-  const geoCache = new WeakMap();
-  const resolvedGeo = (n) => {
-    if (!geoCache.has(n)) {
-      const has = Array.isArray(n.fillGeometry) || Array.isArray(n.strokeGeometry);
-      if (!has) geoCache.set(n, { fill: [], stroke: [] });
-      else {
-        const r = resolveVectorNodePaths(pseudoDoc, n);
-        const one = (p) => ({
-          path: p.svgPath,
-          windingRule: p.windingRule === "ODD" ? "EVENODD" : "NONZERO",
-          overrideID: p.styleID || 0,
-        });
-        geoCache.set(n, { fill: r.fill.map(one), stroke: r.stroke.map(one) });
-      }
-    }
-    return geoCache.get(n);
-  };
-  const DECODE = makeDecode(resolvedGeo);
+  const DECODE = makeDecode(makeResolvedGeo(pseudoDoc));
 
-  const LENGTHS = Object.entries(JSON.parse(readFileSync(new URL("./rescale.json", import.meta.url), "utf8")).lengths)
+  const LENGTHS = Object.entries(RESCALE_JSON.lengths)
     .map(([path, when]) => ({ path, steps: path.split("."), when: when === true ? null : when }));
   const at = (o, steps, out = []) => {
     if (!o || typeof o !== "object") return out;
@@ -176,7 +161,7 @@ export function resolveDesign(design) {
       out[k] = r && typeof r === "object" && ("design" in r || "unc" in r) ? r.design : r;
     }
   };
-  const NAME_RULES = JSON.parse(readFileSync(new URL("./name.json", import.meta.url), "utf8")).rules;
+  const NAME_RULES = NAME_RULES_JSON.rules;
   let anyParent = null;
   const componentNameOf = (id) => {
     const c = id ? designById.get(id) : null;
@@ -339,14 +324,26 @@ export function resolveDesign(design) {
     const st = ref?.guid ? designById.get(guidStr(ref.guid)) : ref?.assetRef ? styleByKey.get(ref.assetRef.key) : null;
     return st?.styleType ? st : null;
   };
-  const TEXT_STYLE = JSON.parse(readFileSync(new URL("./style.json", import.meta.url), "utf8")).copy;
+  const TEXT_STYLE = STYLE_JSON.copy;
   (function linkStyles(n) {
-    const fill = styleOf(n.styleIdForFill), stroke = styleOf(n.styleIdForStrokeFill);
-    const effect = styleOf(n.styleIdForEffect), text = styleOf(n.styleIdForText);
-    if (fill?.fillPaints) n.fillPaints = DECODE.paints(fill.fillPaints);
-    if (stroke?.fillPaints) n.strokePaints = DECODE.paints(stroke.fillPaints);
-    if (effect?.effects) n.effects = effect.effects;
-    if (text) for (const k of TEXT_STYLE) if (text[k] !== undefined) n[k] = text[k];
+    const refs = [
+      ["styleIdForFill", n.styleIdForFill],
+      ["styleIdForStrokeFill", n.styleIdForStrokeFill],
+      ["styleIdForEffect", n.styleIdForEffect],
+      ["styleIdForText", n.styleIdForText],
+    ];
+    for (const [member, ref] of refs) {
+      if (!ref) continue;
+      const st = styleOf(ref);
+      if (!st) {
+        unresolved.push({ id: n.id, member, reason: "unresolved style reference" });
+        continue;
+      }
+      if (member === "styleIdForFill" && st.fillPaints) n.fillPaints = DECODE.paints(st.fillPaints);
+      if (member === "styleIdForStrokeFill" && st.fillPaints) n.strokePaints = DECODE.paints(st.fillPaints);
+      if (member === "styleIdForEffect" && st.effects) n.effects = st.effects;
+      if (member === "styleIdForText") for (const k of TEXT_STYLE) if (st[k] !== undefined) n[k] = st[k];
+    }
     (n.children ?? []).forEach(linkStyles);
   })(documentNode);
 
@@ -410,23 +407,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   }
   const resolved = resolveDesign(JSON.parse(readFileSync(inPath, "utf8")));
   mkdirSync(dirname(resolve(outPath)), { recursive: true });
-  writeJson(outPath, resolved);
+  writeFileSync(outPath, JSON.stringify(resolved));
   const nodeCount = (function c(n) { return 1 + (n.children ?? []).reduce((a, x) => a + c(x), 0); })(resolved.document);
   console.log(`[resolve] ${outPath} · nodes ${nodeCount} · unresolved ${resolved._resolve?.unresolved?.length ?? 0}`);
-}
-
-function writeJson(path, value) {
-  const fd = openSync(path, "w");
-  let buf = "";
-  const put = (x) => { buf += x; if (buf.length > 1 << 20) { writeSync(fd, buf); buf = ""; } };
-  (function w(v) {
-    if (Array.isArray(v)) { put("["); v.forEach((x, i) => { if (i) put(","); w(x === undefined || typeof x === "function" ? null : x); }); put("]"); return; }
-    if (v && typeof v === "object" && typeof v.toJSON !== "function") {
-      put("{"); let first = true;
-      for (const [k, x] of Object.entries(v)) { if (x === undefined || typeof x === "function") continue; put((first ? "" : ",") + JSON.stringify(k) + ":"); first = false; w(x); }
-      put("}"); return;
-    }
-    put(JSON.stringify(v) ?? "null");
-  })(value);
-  writeSync(fd, buf); closeSync(fd);
 }

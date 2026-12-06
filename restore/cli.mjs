@@ -2,8 +2,6 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { orderBundleBuildGraph } from "./bundle-deps.mjs";
-import { liftDesignToCui, lowerCuiToDesign, parseCuiDoc } from "./cui.mjs";
 import { createRestorePlan } from "./design-import-plan.mjs";
 import { loadRawRestoreBundle, loadRestoreBundle } from "./restore-bundle.mjs";
 function usage() {
@@ -11,10 +9,6 @@ function usage() {
     "Usage: node restore/cli.mjs <command> [arguments]",
     "",
     "Commands:",
-    "  lift <design.json> <out.cui.json>",
-    "  lower <cui.json> <out.design.json>",
-    "  validate-cui <cui.json>",
-    "  deps-order <graph.json> [out.json]",
     "  load-bundle <bundle-dir> [out.json]",
     "  create-plan <bundle-dir> <target-file-key> <out-plan.json> [--page name] [--columns n] [--refuse-keys csv]"
   ].join("\n");
@@ -23,19 +17,16 @@ function readJson(path) {
   return JSON.parse(readFileSync(resolve(path), "utf8"));
 }
 function writeJson(path, value) {
-  writeFileSync(resolve(path), `${JSON.stringify(value, null, 2)}
-`, "utf8");
+  writeFileSync(resolve(path), `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 function emit(value, outPath) {
-  const text = `${JSON.stringify(value, null, 2)}
-`;
+  const text = `${JSON.stringify(value, null, 2)}\n`;
   if (outPath) writeJson(outPath, value);
   else process.stdout.write(text);
 }
 function fail(message) {
   const error = message instanceof Error ? message.message : String(message);
-  process.stderr.write(`${JSON.stringify({ ok: false, error }, null, 2)}
-`);
+  process.stderr.write(`${JSON.stringify({ ok: false, error }, null, 2)}\n`);
   return 1;
 }
 function parseCreatePlanOptions(args) {
@@ -61,38 +52,8 @@ function parseCreatePlanOptions(args) {
 async function runRestoreCli(argv = process.argv.slice(2)) {
   const [command, ...args] = argv;
   if (!command || command === "--help" || command === "-h") {
-    process.stdout.write(`${usage()}
-`);
+    process.stdout.write(`${usage()}\n`);
     return command ? 0 : 2;
-  }
-  if (command === "lift") {
-    if (args.length !== 2) throw new Error("lift expects <design.json> <out.cui.json>");
-    writeJson(args[1], liftDesignToCui(readJson(args[0])));
-    return 0;
-  }
-  if (command === "lower") {
-    if (args.length !== 2) throw new Error("lower expects <cui.json> <out.design.json>");
-    const cui = readJson(args[0]);
-    const parsed = parseCuiDoc(cui);
-    if (!parsed.ok) throw new Error(`invalid cui/1: ${parsed.errors.join("; ")}`);
-    writeJson(args[1], lowerCuiToDesign(cui));
-    return 0;
-  }
-  if (command === "validate-cui") {
-    if (args.length !== 1) throw new Error("validate-cui expects <cui.json>");
-    const parsed = parseCuiDoc(readJson(args[0]));
-    process.stdout.write(`${JSON.stringify(parsed, null, 2)}
-`);
-    return parsed.ok ? 0 : 1;
-  }
-  if (command === "deps-order") {
-    if (args.length < 1 || args.length > 2) throw new Error("deps-order expects <graph.json> [out.json]");
-    const graph = readJson(args[0]);
-    const result = orderBundleBuildGraph(graph.selectedRoots ?? [], graph.allRoots ?? [], graph.dependencies ?? []);
-    emit({
-      orderedNodes: result.orderedNodes.map((entry) => ({ id: entry.spec.id, isRoot: entry.isRoot }))
-    }, args[1]);
-    return 0;
   }
   if (command === "load-bundle") {
     if (args.length < 1 || args.length > 2) throw new Error("load-bundle expects <bundle-dir> [out.json]");
@@ -113,8 +74,7 @@ async function runRestoreCli(argv = process.argv.slice(2)) {
     });
     if (!result.ok) throw new Error(result.errors.join("; "));
     writeJson(outPlan, result.plan);
-    process.stdout.write(`${JSON.stringify({ ok: true, summary: result.plan.summary }, null, 2)}
-`);
+    process.stdout.write(`${JSON.stringify({ ok: true, summary: result.plan.summary }, null, 2)}\n`);
     return 0;
   }
   throw new Error(`unknown command: ${command}`);

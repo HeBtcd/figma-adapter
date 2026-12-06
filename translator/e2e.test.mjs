@@ -1,20 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
 const figFixture = join(here, "fixtures", "example.fig");
 
-test("plugin/build.mjs generates syntax-valid plugin/code.js", () => {
-  execFileSync(process.execPath, [join(repoRoot, "plugin", "build.mjs")], { cwd: repoRoot, encoding: "utf8" });
-  const codePath = join(repoRoot, "plugin", "code.js");
-  assert.equal(existsSync(codePath), true);
-  execFileSync(process.execPath, ["--check", codePath], { encoding: "utf8" });
+test("plugin/build.mjs generates syntax-valid plugin output to --out", () => {
+  const dir = mkdtempSync(join(tmpdir(), "figma-adapter-plugin-"));
+  try {
+    const outCode = join(dir, "code.js");
+    execFileSync(process.execPath, [join(repoRoot, "plugin", "build.mjs"), "--out", outCode], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.equal(existsSync(outCode), true);
+    execFileSync(process.execPath, ["--check", outCode], { encoding: "utf8" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("CLI fig2design -> resolve -> bundle produces deterministic resolved design JSON", async () => {
@@ -47,8 +55,26 @@ test("CLI fig2design -> resolve -> bundle produces deterministic resolved design
     const bundle = await import(new URL("./translator.bundle.mjs", import.meta.url).href);
     const bDesign = join(dir, "bundle.design.json");
     bundle.fig2design(figFixture, bDesign);
-    const bundleResolved = bundle.resolveDesign(JSON.parse(readFileSync(bDesign, "utf8")));
+    const rawDesign = JSON.parse(readFileSync(bDesign, "utf8"));
+    const beforeResolve = JSON.stringify(rawDesign);
+    const bundleResolved = bundle.resolveDesign(rawDesign);
+    assert.equal(JSON.stringify(rawDesign), beforeResolve);
     assert.deepEqual(bundleResolved, cliResolved);
+
+    const standaloneDir = mkdtempSync(join(tmpdir(), "figma-adapter-bundle-reloc-"));
+    try {
+      const copiedBundle = join(standaloneDir, "translator.bundle.mjs");
+      const copiedFig = join(standaloneDir, "sample.fig");
+      copyFileSync(join(here, "translator.bundle.mjs"), copiedBundle);
+      copyFileSync(figFixture, copiedFig);
+      const relocated = await import(pathToFileURL(copiedBundle).href);
+      const relocDesignPath = join(standaloneDir, "out.design.json");
+      relocated.fig2design(copiedFig, relocDesignPath);
+      const relocResolved = relocated.resolveDesign(JSON.parse(readFileSync(relocDesignPath, "utf8")));
+      assert.deepEqual(relocResolved, cliResolved);
+    } finally {
+      rmSync(standaloneDir, { recursive: true, force: true });
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

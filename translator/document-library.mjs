@@ -1,3 +1,4 @@
+import { resolveVectorNodePaths } from "./fig-codec.mjs";
 import { IMAGE_REF_MEMBERS } from "./member-rules.mjs";
 
 export const IDENT = { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 };
@@ -49,3 +50,24 @@ export const makeDecode = (resolvedGeo) => ({
     return foreign.length ? foreign : null;
   },
 });
+
+export function makeResolvedGeo(doc) {
+  const geoCache = new WeakMap();
+  return (n) => {
+    if (!geoCache.has(n)) {
+      const has = Array.isArray(n.fillGeometry) || Array.isArray(n.strokeGeometry);
+      if (!has) {
+        geoCache.set(n, { fill: [], stroke: [] });
+      } else {
+        const r = resolveVectorNodePaths(doc, n);
+        const one = (p) => ({
+          path: p.svgPath,
+          windingRule: p.windingRule === "ODD" ? "EVENODD" : "NONZERO",
+          overrideID: p.styleID || 0,
+        });
+        geoCache.set(n, { fill: r.fill.map(one), stroke: r.stroke.map(one) });
+      }
+    }
+    return geoCache.get(n);
+  };
+}

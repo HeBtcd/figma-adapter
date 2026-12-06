@@ -1,11 +1,7 @@
-import { createRequire } from "node:module";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { inflateRawSync } from "node:zlib";
-
-const require = createRequire(import.meta.url);
-const { decodeBinarySchema } = require("kiwi-schema");
+import { decodeSchemaChunk } from "../../translator/fig-codec.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const argv = process.argv.slice(2);
@@ -23,7 +19,7 @@ if (!withSchema) {
   console.error("[wire-table] no input carries _fig.schemaChunk; decode a .fig with fig2design first");
   process.exit(1);
 }
-const schema = decodeBinarySchema(inflateRawSync(Buffer.from(withSchema._fig.schemaChunk, "base64")));
+const schema = decodeSchemaChunk(Buffer.from(withSchema._fig.schemaChunk, "base64"));
 const def = (name) => schema.definitions.find((d) => d.name === name);
 const nodeChange = def("NodeChange");
 const paint = def("Paint");

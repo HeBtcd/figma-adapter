@@ -1,3 +1,7 @@
+import { FRAME, initial, reduce, chrome } from './panel.js';
+import { zipStore, b64ToBytes } from './zip.js';
+import { parsePaste, fileKeyOf } from './paste.js';
+
 const app = document.getElementById('app');
 const selfoldEl = document.getElementById('selfold');
 const selbarEl = document.getElementById('selbar');
@@ -17,7 +21,7 @@ const REMOVE_MS = 150;
 
 let panel = initial;
 let lastKind = null;
-const bags = {};
+const docImages = [];
 let keyHint = null;
 
 const basket = new Map();
@@ -190,8 +194,8 @@ function fail(error) {
 function save(value) {
   const enc = new TextEncoder();
   const files = [{ name: 'design.json', data: enc.encode(JSON.stringify(value)) }];
-  for (const im of bags.doc || []) files.push({ name: im.path, data: b64ToBytes(im.b64) });
-  for (const k of Object.keys(bags)) delete bags[k];
+  for (const im of docImages) files.push({ name: im.path, data: b64ToBytes(im.b64) });
+  docImages.length = 0;
 
   const url = URL.createObjectURL(zipStore(files));
   const a = document.createElement('a');
@@ -206,9 +210,7 @@ window.onmessage = (e) => {
   if (!m) return;
   try {
     if (m.type === 'image') {
-      const b = m.bag || 'doc';
-      if (!bags[b]) bags[b] = [];
-      bags[b].push({ path: m.path, b64: m.b64 });
+      docImages.push({ path: m.path, b64: m.b64 });
       return;
     }
     if (m.type === 'selection') {
@@ -227,7 +229,6 @@ window.onmessage = (e) => {
       return;
     }
     if (m.type === 'progress') return dispatch({ type: 'progress', done: m.done, total: m.total });
-    if (m.type === 'images') return dispatch({ type: 'images', done: m.done, total: m.total });
     if (m.type !== 'doc') return;
     if (!m.ok) return fail(m.error);
     save(m.value);
@@ -239,7 +240,7 @@ window.onmessage = (e) => {
 };
 
 function start(nodeIds) {
-  for (const k of Object.keys(bags)) delete bags[k];
+  docImages.length = 0;
   dispatch({ type: 'start' });
   const msg = { type: 'export', nodeIds, fileKey: keyHint };
   if (!nodeIds) msg.scope = 'document';
