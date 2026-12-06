@@ -1,14 +1,187 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { deflateRawSync } from "node:zlib";
+import { encodeKiwiSchema, encodeKiwiMessage } from "figma-format/kiwi";
+import { decodeSchemaChunk, geometryBlobToSVGPath, parseFigWithFormat } from "./fig-codec.mjs";
+import { fig2design } from "./fig2design.mjs";
+import { resolveDesign } from "./resolve.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
 const figFixture = join(here, "fixtures", "example.fig");
+
+function f32Bytes(...nums) {
+  const buf = new ArrayBuffer(nums.length * 4);
+  const view = new DataView(buf);
+  nums.forEach((n, i) => view.setFloat32(i * 4, n, true));
+  return new Uint8Array(buf);
+}
+
+function concatBytes(...parts) {
+  const total = parts.reduce((a, p) => a + p.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const p of parts) {
+    out.set(p, off);
+    off += p.length;
+  }
+  return out;
+}
+
+function buildFigArchive(schema, message) {
+  const schemaBytes = encodeKiwiSchema(schema);
+  const msgBytes = encodeKiwiMessage(schema, message, { rootType: "Message" });
+  const c0 = deflateRawSync(schemaBytes);
+  const c1 = deflateRawSync(msgBytes);
+  const header = new Uint8Array(12);
+  header.set(Buffer.from("fig-kiwi", "ascii"), 0);
+  const hv = new DataView(header.buffer);
+  hv.setUint32(8, 0, true);
+  const lenBuf = (n) => {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setUint32(0, n, true);
+    return b;
+  };
+  return concatBytes(header, lenBuf(c0.length), c0, lenBuf(c1.length), c1);
+}
+
+function buildRichFigFixture() {
+  const baseFig = parseFigWithFormat(readFileSync(figFixture));
+  const schema = baseFig.schema;
+  const cmdBlob = concatBytes(
+    Uint8Array.of(1), f32Bytes(0, 0),
+    Uint8Array.of(2), f32Bytes(10, 0),
+    Uint8Array.of(3), f32Bytes(15, 5, 10, 10),
+    Uint8Array.of(4), f32Bytes(8, 12, 2, 12, 0, 10),
+    Uint8Array.of(0),
+  );
+  const overrideBlob = concatBytes(
+    Uint8Array.of(1), f32Bytes(0, 0),
+    Uint8Array.of(2), f32Bytes(24, 0),
+    Uint8Array.of(2), f32Bytes(24, 24),
+    Uint8Array.of(0),
+  );
+  const badBlob = Uint8Array.of(99);
+  const g = (s, l) => ({ sessionID: s, localID: l });
+  const ident = { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 };
+  const nodeChanges = [
+    { guid: g(0, 0), type: "DOCUMENT", name: "RichDoc" },
+    { guid: g(0, 1), type: "CANVAS", name: "Page 1", parentIndex: { guid: g(0, 0), position: "a" } },
+    { guid: g(0, 2), type: "CANVAS", name: "Internal Only Canvas", internalOnly: true, parentIndex: { guid: g(0, 0), position: "b" } },
+    {
+      guid: g(2, 1), type: "TEXT", name: "FillStyle", styleType: "FILL", key: "style-fill-k",
+      parentIndex: { guid: g(0, 2), position: "a" }, internalOnly: true,
+      fillPaints: [{ type: "SOLID", color: { r: 0.9, g: 0.2, b: 0.1, a: 1 }, opacity: 1, visible: true, blendMode: "NORMAL" }],
+    },
+    {
+      guid: g(2, 2), type: "TEXT", name: "TextStyle", styleType: "TEXT", key: "style-text-k",
+      parentIndex: { guid: g(0, 2), position: "b" }, internalOnly: true,
+      fontSize: 18, fontName: { family: "Inter", style: "Bold", postscript: "Inter-Bold" },
+    },
+    {
+      guid: g(3, 1), type: "FRAME", isStateGroup: true, name: "ChipSet",
+      parentIndex: { guid: g(0, 2), position: "c" }, internalOnly: true,
+      size: { x: 120, y: 80 }, transform: ident,
+    },
+    {
+      guid: g(3, 2), type: "SYMBOL", name: "State=Default", componentKey: "chip-default-key",
+      parentIndex: { guid: g(3, 1), position: "a" }, internalOnly: true,
+      size: { x: 100, y: 40 }, transform: ident,
+      stackMode: "HORIZONTAL", stackSpacing: 8, stackWrap: "WRAP", stackCounterSpacing: 4,
+      componentPropDefs: [
+        { id: g(9, 1), name: "Label", type: "TEXT", initialValue: { textValue: { characters: "Default" } }, sortPosition: "a", isDeleted: false },
+        { id: g(9, 2), name: "ShowIcon", type: "BOOL", initialValue: { boolValue: true }, sortPosition: "b", isDeleted: false },
+      ],
+    },
+    {
+      guid: g(3, 3), type: "VECTOR", name: "Icon", overrideKey: g(90, 1),
+      parentIndex: { guid: g(3, 2), position: "a" }, internalOnly: true,
+      size: { x: 16, y: 16 }, transform: ident, miterLimit: 2,
+      fillGeometry: [{ commandsBlob: 0, windingRule: "ODD", styleID: 0 }],
+      fillPaints: [{
+        type: "GRADIENT_LINEAR", opacity: 1, visible: true, blendMode: "NORMAL",
+        stops: [{ position: 0, color: { r: 1, g: 0, b: 0, a: 1 } }, { position: 1, color: { r: 0, g: 0, b: 1, a: 1 } }],
+        transform: ident,
+      }],
+      componentPropRefs: [{ nodeField: 0, componentPropNodeField: "VISIBLE", defID: g(9, 2), isDeleted: false }],
+    },
+    {
+      guid: g(3, 4), type: "TEXT", name: "Title", overrideKey: g(90, 2),
+      parentIndex: { guid: g(3, 2), position: "b" }, internalOnly: true,
+      size: { x: 60, y: 20 }, transform: { ...ident, m02: 20 },
+      textData: {
+        characters: "Hello",
+        characterStyleIDs: [0, 0, 1, 1, 1],
+        styleOverrideTable: [{ styleID: 1, fontSize: 16, fontName: { family: "Inter", style: "Bold", postscript: "Inter-Bold" } }],
+      },
+      fontName: { family: "Inter", style: "Regular", postscript: "Inter-Regular" },
+      fontSize: 14,
+      lineHeight: { value: 0, units: "RAW" },
+      letterSpacing: { value: 2, units: "PIXELS" },
+      componentPropRefs: [{ nodeField: 0, componentPropNodeField: "TEXT_DATA", defID: g(9, 1), isDeleted: false }],
+    },
+    {
+      guid: g(1, 10), type: "FRAME", name: "Screen",
+      parentIndex: { guid: g(0, 1), position: "a" },
+      size: { x: 320, y: 240 }, transform: ident,
+      stackMode: "VERTICAL", stackSpacing: 12,
+      effects: [{ type: "FOREGROUND_BLUR", radius: 6, visible: true, blendMode: "NORMAL" }],
+    },
+    {
+      guid: g(1, 11), type: "BOOLEAN_OPERATION", name: "XorShape", booleanOperation: "XOR",
+      parentIndex: { guid: g(1, 10), position: "a" },
+      size: { x: 40, y: 40 }, transform: ident,
+      stackPositioning: "ABSOLUTE", stackChildPrimaryGrow: 1, stackChildAlignSelf: "STRETCH",
+      minSize: { value: { x: 10, y: 12 } }, maxSize: { value: { x: 200, y: 220 } },
+      scrollDirection: "VERTICAL",
+      fillGeometry: [{ commandsBlob: 0, windingRule: "NONZERO", styleID: 0 }],
+    },
+    {
+      guid: g(1, 12), type: "VECTOR", name: "BadPathNode",
+      parentIndex: { guid: g(1, 10), position: "b" },
+      size: { x: 10, y: 10 }, transform: ident,
+      fillGeometry: [{ commandsBlob: 2, windingRule: "NONZERO", styleID: 0 }],
+    },
+    {
+      guid: g(1, 13), type: "TEXT", name: "StyledText",
+      parentIndex: { guid: g(1, 10), position: "c" },
+      size: { x: 80, y: 24 }, transform: ident,
+      textData: { characters: "Styled" },
+      styleIdForFill: { guid: g(2, 1) },
+      styleIdForText: { guid: g(2, 2) },
+    },
+    {
+      guid: g(1, 14), type: "INSTANCE", name: "Chip",
+      parentIndex: { guid: g(1, 10), position: "d" },
+      size: { x: 100, y: 40 }, transform: ident,
+      symbolData: {
+        symbolID: g(3, 2),
+        symbolOverrides: [
+          { guidPath: { guids: [g(90, 1)] }, fillGeometry: [{ commandsBlob: 1, windingRule: "NONZERO", styleID: 0 }] },
+        ],
+      },
+      componentPropAssignments: [
+        { defID: g(9, 1), value: { textValue: { characters: "Assigned" } } },
+      ],
+    },
+    {
+      guid: g(1, 15), type: "RECTANGLE", name: "BgImg",
+      parentIndex: { guid: g(1, 10), position: "e" },
+      size: { x: 32, y: 32 }, transform: ident,
+      backgroundPaints: [{ type: "IMAGE", image: { hash: Uint8Array.from([0xaa, 0xbb]) }, imageScaleMode: "FILL", visible: true, blendMode: "NORMAL" }],
+      pluginData: [{ key: "_carry.imageAliases", value: JSON.stringify({ aabb: "alias-img" }) }],
+    },
+    {
+      guid: g(99, 1), type: "FRAME", name: "OrphanNoParent",
+    },
+  ];
+  return buildFigArchive(schema, { type: "NODE_CHANGES", sessionID: 0, ackID: 0, nodeChanges, blobs: [{ bytes: cmdBlob }, { bytes: overrideBlob }, { bytes: badBlob }] });
+}
 
 test("plugin/build.mjs generates syntax-valid plugin output to --out", () => {
   const dir = mkdtempSync(join(tmpdir(), "figma-adapter-plugin-"));
@@ -75,6 +248,138 @@ test("CLI fig2design -> resolve -> bundle produces deterministic resolved design
     } finally {
       rmSync(standaloneDir, { recursive: true, force: true });
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("fig-codec decodes QUAD_TO paths and throws on unknown or truncated commands", () => {
+  const quadBlob = concatBytes(Uint8Array.of(1), f32Bytes(0, 0), Uint8Array.of(3), f32Bytes(10, 20, 30, 0), Uint8Array.of(0));
+  assert.equal(geometryBlobToSVGPath(quadBlob), "M0 0Q10 20 30 0Z");
+
+  assert.throws(() => geometryBlobToSVGPath(Uint8Array.of(99)), /unknown path command 99/);
+  assert.throws(() => geometryBlobToSVGPath(concatBytes(Uint8Array.of(3), f32Bytes(1, 2))), /truncated QUAD_TO/);
+});
+
+test("rich Kiwi .fig translates to canonical design.json and resolveDesign preserves metadata and overrides", () => {
+  const dir = mkdtempSync(join(tmpdir(), "figma-adapter-rich-"));
+  try {
+    const richFig = join(dir, "rich.fig");
+    const outDesign = join(dir, "rich.design.json");
+    writeFileSync(richFig, buildRichFigFixture());
+    fig2design(richFig, outDesign);
+    const raw = JSON.parse(readFileSync(outDesign, "utf8"));
+    raw._origin = { kind: "kiwi", fileKey: "rich-fk" };
+    raw.rasters = { "1:11": "rasters/1-11.png" };
+    raw.unsupported = [{ id: "1:12", member: "fillGeometry", reason: "test-marker" }];
+
+    const page = raw.document.children.find((c) => c.id === "0:1");
+    const depCanvas = raw.document.children.find((c) => c.id === "0:dependencies");
+    assert.ok(depCanvas, "internalOnly masters materialized in 0:dependencies");
+    assert.equal(depCanvas.internalOnly, true);
+
+    const screen = page.children.find((c) => c.id === "1:10");
+    assert.equal(screen.effects[0].type, "LAYER_BLUR");
+
+    const xorNode = screen.children.find((c) => c.id === "1:11");
+    assert.equal(xorNode.booleanOperation, "EXCLUDE");
+    assert.equal(xorNode.layoutPositioning, "ABSOLUTE");
+    assert.equal(xorNode.layoutGrow, 1);
+    assert.equal(xorNode.layoutAlign, "STRETCH");
+    assert.equal(xorNode.minWidth, 10);
+    assert.equal(xorNode.maxWidth, 200);
+    assert.equal(xorNode.overflowDirection, "VERTICAL");
+    assert.match(xorNode.fillGeometry[0].path, /^M0 0L10 0Q15 5 10 10C8 12 2 12 0 10Z$/);
+
+    const badNodeUnc = raw._fig.uncovered["1:12"];
+    assert.ok(badNodeUnc?.fillGeometry?.errors?.length > 0, "bad path blob recorded in uncovered");
+
+    const chipSet = depCanvas.children.find((c) => c.id === "3:1");
+    const chipMaster = chipSet.children.find((c) => c.id === "3:2");
+    assert.equal(chipMaster.layoutWrap, "WRAP");
+    assert.equal(chipMaster.counterAxisSpacing, 4);
+    assert.equal(chipMaster.componentPropertyDefinitions["Label#9:1"].type, "TEXT");
+    assert.equal(chipMaster.componentPropertyDefinitions["ShowIcon#9:2"].type, "BOOLEAN");
+
+    const icon = chipMaster.children.find((c) => c.id === "3:3");
+    assert.ok(Math.abs(icon.strokeMiterAngle - 60) < 1e-6);
+    assert.equal(icon.fillPaints[0].gradientStops.length, 2);
+    assert.deepEqual(icon.fillPaints[0].gradientTransform, { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 });
+    assert.equal(icon.componentPropertyReferences.visible, "ShowIcon#9:2");
+
+    const title = chipMaster.children.find((c) => c.id === "3:4");
+    assert.deepEqual(title.lineHeight, { units: "AUTO" });
+    assert.equal(title.componentPropertyReferences.characters, "Label#9:1");
+    assert.equal(title.styledTextSegments[0].fontSize, 16);
+
+    const chipInst = screen.children.find((c) => c.id === "1:14");
+    assert.equal(chipInst.componentId, "3:2");
+    assert.equal(chipInst.componentProperties["Label#9:1"].value, "Assigned");
+
+    const resolved = resolveDesign(raw);
+    assert.deepEqual(resolved._origin, raw._origin);
+    assert.deepEqual(resolved.rasters, raw.rasters);
+    assert.deepEqual(resolved.unsupported, raw.unsupported);
+
+    const rScreen = resolved.document.children.find((c) => c.id === "0:1").children.find((c) => c.id === "1:10");
+    const rStyled = rScreen.children.find((c) => c.id === "1:13");
+    assert.ok(Math.abs(rStyled.fillPaints[0].color.r - 0.9) < 1e-6);
+    assert.equal(rStyled.fontSize, 18);
+
+    const rChip = rScreen.children.find((c) => c.id === "1:14");
+    assert.ok(Array.isArray(rChip.symbolData?.symbolOverrides), "resolveDesign preserves symbolOverrides");
+    const rIcon = rChip.children.find((c) => c.name === "Icon");
+    assert.equal(rIcon.fillGeometry[0].path, "M0 0L24 0L24 24Z", "override fillGeometry decoded override blob instead of master");
+    const rTitle = rChip.children.find((c) => c.name === "Title");
+    assert.equal(rTitle.textData.characters, "Assigned", "componentPropAssignments applied in resolveDesign");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scripts/tables/* scripts execute without ENOENT and clean temp dirs", () => {
+  const dir = mkdtempSync(join(tmpdir(), "figma-adapter-tables-"));
+  try {
+    const designPath = join(dir, "sample.design.json");
+    fig2design(figFixture, designPath);
+    const wireOut = join(dir, "wire.json");
+    execFileSync(process.execPath, [join(repoRoot, "scripts", "tables", "wire-table.mjs"), designPath, "--out", wireOut], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    const wire = JSON.parse(readFileSync(wireOut, "utf8"));
+    assert.ok(wire.wireType["Paint[]"].members.includes("fillPaints"));
+
+    const nameOut = join(dir, "name.json");
+    execFileSync(process.execPath, [join(repoRoot, "scripts", "tables", "name-table.mjs"), designPath, "--out", nameOut], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.equal(existsSync(nameOut), true);
+
+    const figBytes = readFileSync(figFixture);
+    const probeJson = join(dir, "probe.json");
+    writeFileSync(probeJson, JSON.stringify({ value: { k: 2, pairs: [["1:2", "1:2"]], kiwi: figBytes.toString("base64"), truth: [] } }));
+    const rescaleOut = join(dir, "rescale.json");
+    execFileSync(process.execPath, [join(repoRoot, "scripts", "tables", "rescale-table.mjs"), probeJson, rescaleOut], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.equal(existsSync(rescaleOut), true);
+
+    const styleDesign = join(dir, "style.design.json");
+    writeFileSync(styleDesign, JSON.stringify({
+      document: {
+        id: "0:0", type: "DOCUMENT",
+        children: [{ id: "0:1", type: "CANVAS", children: [{ id: "9:1", type: "TEXT", styleType: "TEXT", fontSize: 14 }] }],
+      },
+    }));
+    const styleOut = join(dir, "style.json");
+    execFileSync(process.execPath, [join(repoRoot, "scripts", "tables", "style-table.mjs"), styleDesign, "--copy", "fontSize", "--out", styleOut], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.deepEqual(JSON.parse(readFileSync(styleOut, "utf8")).copy, ["fontSize"]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

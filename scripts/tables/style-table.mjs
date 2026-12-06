@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -6,13 +6,14 @@ import { fileURLToPath } from "node:url";
 import { NON_VIEW } from "../../translator/member-rules.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const translatorDir = join(here, "..", "..", "translator");
 const argv = process.argv.slice(2);
 const valOf = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
-const outPath = valOf("--out") ?? join(here, "style.json");
+const outPath = valOf("--out") ?? join(translatorDir, "style.json");
 const skip = new Set([valOf("--out"), valOf("--copy")]);
-const inputs = argv.filter((a, i) => !a.startsWith("--") && !skip.has(a));
+const inputs = argv.filter((a) => !a.startsWith("--") && !skip.has(a));
 if (!inputs.length) {
-  console.error("usage: node translator/style-table.mjs <design.json|drive-result.json> [...] [--copy a,b,c] [--out style.json]");
+  console.error("usage: node scripts/tables/style-table.mjs <design.json|drive-result.json> [...] [--copy a,b,c] [--out translator/style.json]");
   process.exit(2);
 }
 
@@ -20,10 +21,14 @@ const raws = inputs.map((p) => JSON.parse(readFileSync(p, "utf8")));
 const docs = raws.map((j) => {
   if (!j.value?.kiwi) return j;
   const dir = mkdtempSync(join(tmpdir(), "style-"));
-  writeFileSync(join(dir, "probe.fig"), Buffer.from(j.value.kiwi, "base64"));
-  const out = join(dir, "design.json");
-  execFileSync(process.execPath, [join(here, "fig2design.mjs"), join(dir, "probe.fig"), out]);
-  return JSON.parse(readFileSync(out, "utf8"));
+  try {
+    writeFileSync(join(dir, "probe.fig"), Buffer.from(j.value.kiwi, "base64"));
+    const out = join(dir, "design.json");
+    execFileSync(process.execPath, [join(translatorDir, "fig2design.mjs"), join(dir, "probe.fig"), out]);
+    return JSON.parse(readFileSync(out, "utf8"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 const observed = {};
@@ -57,7 +62,7 @@ if (!copy.length) {
 const declaredWithoutSample = copy.filter((k) => !observed[k]);
 const observedNotCopied = Object.keys(observed).filter((k) => !copy.includes(k)).sort();
 const out = {
-  about: "The node fields a linked text style lands on (copy). Figma owns the list; a style node also stores identity, geometry and paints, so copy is carried, never read off the node. observed counts the TEXT style nodes that store each field; declaredWithoutSample is what no sample shows yet. Made by translator/style-table.mjs; re-run when Figma changes.",
+  about: "The node fields a linked text style lands on (copy). Figma owns the list; a style node also stores identity, geometry and paints, so copy is carried, never read off the node. observed counts the TEXT style nodes that store each field; declaredWithoutSample is what no sample shows yet. Made by scripts/tables/style-table.mjs; re-run when Figma changes.",
   copy,
   evidence: { styleNodes, sampled: inputs.map((p) => p.split(/[\\/]/).pop()), fromProbe: Boolean(fromProbe.length), observed },
   declaredWithoutSample,
@@ -65,7 +70,9 @@ const out = {
 };
 writeFileSync(outPath, JSON.stringify(out, null, 1) + "\n");
 console.log(`[style-table] ${outPath} · ${copy.length} copied fields · ${styleNodes} TEXT style node(s) sampled`);
-if (declaredWithoutSample.length)
+if (declaredWithoutSample.length) {
   console.log(`  declared, no sample shows them (defaults are not stored): ${declaredWithoutSample.join(", ")}`);
-if (observedNotCopied.length)
+}
+if (observedNotCopied.length) {
   console.log(`  on style nodes but not copied: ${observedNotCopied.join(", ")}`);
+}

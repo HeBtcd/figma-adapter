@@ -5,6 +5,7 @@ import { decodeKiwiSchema, decodeKiwiMessage } from "figma-format/kiwi";
 const CMD_CLOSE = 0;
 const CMD_MOVE_TO = 1;
 const CMD_LINE_TO = 2;
+const CMD_QUAD_TO = 3;
 const CMD_CUBIC_TO = 4;
 
 export function nodeId(node) {
@@ -99,23 +100,31 @@ export function parseFigWithFormat(figBytes) {
   };
 }
 
-function roundPathNumber(n, decimals = 2) {
+function roundPathNumber(n, decimals = 4) {
   const factor = 10 ** decimals;
   return Math.round(n * factor) / factor;
 }
 
-function getBlobBytes(doc, blobIndex) {
-  if (blobIndex == null || blobIndex < 0) return null;
-  const blob = doc.message?.blobs?.[blobIndex];
+export function coerceBlobBytes(blob) {
   if (!blob) return null;
   if (blob instanceof Uint8Array) return blob;
   if (blob.bytes instanceof Uint8Array) return blob.bytes;
   if (Array.isArray(blob.bytes)) return Uint8Array.from(blob.bytes);
+  if (Array.isArray(blob)) return Uint8Array.from(blob);
   if (blob.bytes && typeof blob.bytes === "object") {
-    const values = Object.values(blob.bytes);
-    if (values.every((v) => typeof v === "number")) return Uint8Array.from(values);
+    const entries = Object.entries(blob.bytes)
+      .filter(([k, v]) => /^\d+$/.test(k) && typeof v === "number")
+      .sort((a, b) => Number(a[0]) - Number(b[0]));
+    if (entries.length === Object.keys(blob.bytes).length) {
+      return Uint8Array.from(entries.map(([, v]) => v));
+    }
   }
   return null;
+}
+
+export function getBlobBytes(doc, blobIndex) {
+  if (blobIndex == null || blobIndex < 0) return null;
+  return coerceBlobBytes(doc.message?.blobs?.[blobIndex]);
 }
 
 export function geometryBlobToSVGPath(blob) {
@@ -123,7 +132,11 @@ export function geometryBlobToSVGPath(blob) {
   const view = new DataView(blob.buffer, blob.byteOffset, blob.byteLength);
   let offset = 0;
   const parts = [];
-  const canRead = (byteLength) => offset + byteLength <= blob.length;
+  const needBytes = (byteLength, name) => {
+    if (offset + byteLength > blob.length) {
+      throw new Error(`truncated ${name} path command at offset ${offset - 1}: need ${byteLength} byte(s), have ${blob.length - offset}`);
+    }
+  };
   while (offset < blob.length) {
     const cmd = blob[offset++];
     switch (cmd) {
@@ -131,19 +144,29 @@ export function geometryBlobToSVGPath(blob) {
         parts.push("Z");
         break;
       case CMD_MOVE_TO: {
-        if (!canRead(8)) return parts.join("");
+        needBytes(8, "MOVE_TO");
         parts.push(`M${roundPathNumber(view.getFloat32(offset, true))} ${roundPathNumber(view.getFloat32(offset + 4, true))}`);
         offset += 8;
         break;
       }
       case CMD_LINE_TO: {
-        if (!canRead(8)) return parts.join("");
+        needBytes(8, "LINE_TO");
         parts.push(`L${roundPathNumber(view.getFloat32(offset, true))} ${roundPathNumber(view.getFloat32(offset + 4, true))}`);
         offset += 8;
         break;
       }
+      case CMD_QUAD_TO: {
+        needBytes(16, "QUAD_TO");
+        const cx = roundPathNumber(view.getFloat32(offset, true));
+        const cy = roundPathNumber(view.getFloat32(offset + 4, true));
+        const x = roundPathNumber(view.getFloat32(offset + 8, true));
+        const y = roundPathNumber(view.getFloat32(offset + 12, true));
+        offset += 16;
+        parts.push(`Q${cx} ${cy} ${x} ${y}`);
+        break;
+      }
       case CMD_CUBIC_TO: {
-        if (!canRead(24)) return parts.join("");
+        needBytes(24, "CUBIC_TO");
         const x1 = roundPathNumber(view.getFloat32(offset, true));
         const y1 = roundPathNumber(view.getFloat32(offset + 4, true));
         const x2 = roundPathNumber(view.getFloat32(offset + 8, true));
@@ -155,7 +178,7 @@ export function geometryBlobToSVGPath(blob) {
         break;
       }
       default:
-        return parts.join("");
+        throw new Error(`unknown path command ${cmd} at offset ${offset - 1}`);
     }
   }
   return parts.join("");
@@ -169,14 +192,32 @@ function resolveFillPaints(node, styleID) {
   return override.fillPaints;
 }
 
-function resolveGeometry(doc, node, geometry, kind) {
+export function resolveGeometry(doc, node, geometry, kind, errors = null) {
   if (!Array.isArray(geometry) || geometry.length === 0) return [];
   const out = [];
   for (const entry of geometry) {
+    if (entry && typeof entry.path === "string") {
+      out.push({
+        svgPath: entry.path,
+        windingRule: entry.windingRule === "EVENODD" || entry.windingRule === "ODD" ? "ODD" : "NONZERO",
+        styleID: entry.overrideID ?? entry.styleID ?? 0,
+        paints: kind === "fill" ? resolveFillPaints(node ?? {}, entry.overrideID ?? entry.styleID ?? 0) : node?.strokePaints,
+      });
+      continue;
+    }
     if (typeof entry?.commandsBlob !== "number") continue;
     const bytes = getBlobBytes(doc, entry.commandsBlob);
-    if (!bytes) continue;
-    const svgPath = geometryBlobToSVGPath(bytes);
+    if (!bytes) {
+      if (errors) errors.push({ blobIndex: entry.commandsBlob, kind, error: "missing commandsBlob bytes" });
+      continue;
+    }
+    let svgPath;
+    try {
+      svgPath = geometryBlobToSVGPath(bytes);
+    } catch (err) {
+      if (errors) errors.push({ blobIndex: entry.commandsBlob, kind, error: String(err?.message || err) });
+      continue;
+    }
     if (!svgPath) continue;
     out.push({
       blobIndex: entry.commandsBlob,
@@ -184,15 +225,17 @@ function resolveGeometry(doc, node, geometry, kind) {
       svgPath,
       windingRule: entry.windingRule,
       styleID: entry.styleID || 0,
-      paints: kind === "fill" ? resolveFillPaints(node, entry.styleID || 0) : node.strokePaints,
+      paints: kind === "fill" ? resolveFillPaints(node ?? {}, entry.styleID || 0) : node?.strokePaints,
     });
   }
   return out;
 }
 
 export function resolveVectorNodePaths(doc, node) {
+  const errors = [];
   return {
-    fill: resolveGeometry(doc, node, node.fillGeometry, "fill"),
-    stroke: resolveGeometry(doc, node, node.strokeGeometry, "stroke"),
+    fill: resolveGeometry(doc, node, node.fillGeometry, "fill", errors),
+    stroke: resolveGeometry(doc, node, node.strokeGeometry, "stroke", errors),
+    errors,
   };
 }

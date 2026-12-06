@@ -1,6 +1,6 @@
 {
   "name": "figma-adapter",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
   "private": true,
   "repository": {
@@ -8,24 +8,37 @@
     "url": "https://github.com/HeBtcd/figma-adapter"
   },
   "engines": {
-    "node": ">=22.11.0"
+    "node": ">=22.15.0"
   },
   "type": "module",
   "exports": {
     ".": "./restore/index.mjs",
-    "./restore/*": "./restore/*",
-    "./translator/*": "./translator/*",
+    "./restore": "./restore/index.mjs",
+    "./restore/index.mjs": "./restore/index.mjs",
+    "./restore/cli": "./restore/cli.mjs",
+    "./restore/runtime": "./restore/runtime.mjs",
+    "./restore/export-bundle": "./restore/export-bundle.mjs",
+    "./restore/import-design": "./restore/import-design.mjs",
+    "./restore/design-import-plan": "./restore/design-import-plan.mjs",
+    "./restore/restore-bundle": "./restore/restore-bundle.mjs",
+    "./translator": "./translator/index.mjs",
+    "./translator/index.mjs": "./translator/index.mjs",
+    "./translator/bundle": "./translator/translator.bundle.mjs",
+    "./translator/translator.bundle.mjs": "./translator/translator.bundle.mjs",
+    "./translator/fig2design": "./translator/fig2design.mjs",
+    "./translator/resolve": "./translator/resolve.mjs",
+    "./plugin/export-doc": "./plugin/src/export-doc.mjs",
+    "./plugin/src/export-doc.mjs": "./plugin/src/export-doc.mjs",
     "./package.json": "./package.json"
   },
   "scripts": {
     "build": "node build/bundles.mjs && node plugin/build.mjs",
-    "test": "node --test translator/e2e.test.mjs restore/restore.test.mjs restore/restore-contract.test.mjs"
+    "test": "node --test translator/e2e.test.mjs restore/restore.test.mjs restore/restore-contract.test.mjs plugin/plugin.test.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
   },
   "dependencies": {
-    "figma-format": "github:HeBtcd/figma-format#v0.2.0",
-    "figma-headless": "github:HeBtcd/figma-headless#v0.3.0"
+    "figma-format": "github:HeBtcd/figma-format#v0.3.0"
   }
 }

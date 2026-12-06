@@ -2,7 +2,9 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadHeadlessRuntime } from "./runtime.mjs";
+import { figmaDeepLink, resolveContainedPath, writeJson } from "./restore-bundle.mjs";
+import { LIVE_EXPORT_RUNNER_METHODS, resolveRunnerPort } from "./runtime.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 function usage() {
   return [
@@ -41,15 +43,9 @@ function buildReadOnlyExportJobSource(rawJobSource) {
   if (typeof rawJobSource !== "string" || !rawJobSource.includes("__rtJob")) {
     throw new Error("upstream export-doc.mjs missing expected globalThis.__rtJob definition");
   }
-  const prologue = [
-    "for (let i = 0; i < 60; i++) {",
-    "  try { window.__figmaPluginApi.root.children; break; } catch (e) { await new Promise((r) => setTimeout(r, 1000)); }",
-    "}",
-    "await window.__figmaPluginApi.loadAllPagesAsync();"
-  ].join("\n");
   return `(async () => {
 ${rawJobSource}
-${prologue}
+await window.__figmaPluginApi.loadAllPagesAsync();
 return await globalThis.__rtJob(window.__figmaPluginApi, { disableRaster: true });
 })()`;
 }
@@ -91,7 +87,7 @@ function writeFilesFromExport(doc, outFileDir) {
   const writtenAssets = [];
   for (const asset of imageFiles) {
     if (!asset?.path || typeof asset.b64 !== "string") continue;
-    const abs = resolve(outFileDir, asset.path);
+    const abs = resolveContainedPath(outFileDir, asset.path, "asset.path");
     mkdirSync(dirname(abs), { recursive: true });
     const bytes = Buffer.from(asset.b64, "base64");
     writeFileSync(abs, bytes);
@@ -100,19 +96,19 @@ function writeFilesFromExport(doc, outFileDir) {
   const cleanDoc = { ...doc };
   delete cleanDoc._imageFiles;
   const designPath = join(outFileDir, "design.json");
-  writeFileSync(designPath, `${JSON.stringify(cleanDoc, null, 2)}
-`, "utf8");
+  writeJson(designPath, cleanDoc);
   return { designPath, cleanDoc, writtenAssets };
 }
-function mergeTwoDesignDocs(baseDoc, nextDoc) {
-  if (!baseDoc) return nextDoc;
+function mergeTwoDesignDocs(baseDocInput, nextDoc) {
+  if (!baseDocInput) return structuredClone(nextDoc);
+  const baseDoc = structuredClone(baseDocInput);
   const basePages = new Map();
   for (const page of baseDoc.document?.children ?? []) {
     basePages.set(page.id, { ...page, children: [...page.children ?? []] });
   }
   for (const page of nextDoc.document?.children ?? []) {
     if (!basePages.has(page.id)) {
-      basePages.set(page.id, { ...page, children: [...page.children ?? []] });
+      basePages.set(page.id, structuredClone(page));
       continue;
     }
     const existing = basePages.get(page.id);
@@ -120,15 +116,15 @@ function mergeTwoDesignDocs(baseDoc, nextDoc) {
     for (const child of page.children ?? []) {
       if (!seenIds.has(child.id)) {
         seenIds.add(child.id);
-        existing.children.push(child);
-      } else if (page.id === "0:dependencies" && child.type === "COMPONENT_SET") {
+        existing.children.push(structuredClone(child));
+      } else if ((page.id === "0:dependencies" || page.internalOnly === true) && child.type === "COMPONENT_SET") {
         const targetSet = existing.children.find((c) => c.id === child.id && c.type === "COMPONENT_SET");
         if (targetSet) {
           const seenVariants = new Set((targetSet.children ?? []).map((v) => v.id));
           for (const variant of child.children ?? []) {
             if (!seenVariants.has(variant.id)) {
               seenVariants.add(variant.id);
-              targetSet.children.push(variant);
+              targetSet.children.push(structuredClone(variant));
             }
           }
         }
@@ -136,11 +132,18 @@ function mergeTwoDesignDocs(baseDoc, nextDoc) {
     }
   }
   const mergedUnsupported = [...baseDoc.unsupported ?? [], ...nextDoc.unsupported ?? []];
-  return {
+  const mergedRasters = { ...baseDoc.rasters ?? {}, ...nextDoc.rasters ?? {} };
+  const imageByPath = new Map();
+  for (const item of [...baseDoc._imageFiles ?? [], ...nextDoc._imageFiles ?? []]) {
+    if (item?.path) imageByPath.set(item.path, item);
+  }
+  const mergedImageFiles = Array.from(imageByPath.values());
+  const out = {
     ...baseDoc,
     document: { ...baseDoc.document, children: Array.from(basePages.values()) },
     images: { ...baseDoc.images ?? {}, ...nextDoc.images ?? {} },
-    _imageFiles: [...baseDoc._imageFiles ?? [], ...nextDoc._imageFiles ?? []],
+    ...(mergedImageFiles.length ? { _imageFiles: mergedImageFiles } : {}),
+    ...(Object.keys(mergedRasters).length ? { rasters: mergedRasters } : {}),
     ...(mergedUnsupported.length ? { unsupported: mergedUnsupported } : {}),
     _origin: {
       ...baseDoc._origin ?? {},
@@ -149,9 +152,14 @@ function mergeTwoDesignDocs(baseDoc, nextDoc) {
       previews: { ...baseDoc._origin?.previews ?? {}, ...nextDoc._origin?.previews ?? {} }
     }
   };
+  return out;
 }
-async function runExportForFile(fileKey, components, wrappedJobSource) {
-  const { bootApi, evalOrThrow, openDoc, withFigmaLock } = await loadHeadlessRuntime();
+async function runExportForFile(fileKey, components, wrappedJobSource, runner) {
+  const { bootApi, evalOrThrow, openDoc, withFigmaLock } = resolveRunnerPort(
+    runner,
+    LIVE_EXPORT_RUNNER_METHODS,
+    `export-bundle(${fileKey})`
+  );
   const nodeIds = components.map((c) => c.nodeId);
   const skipped = [];
   let exportedDoc = null;
@@ -194,8 +202,7 @@ ${wrappedJobSource}`;
         }
       }
     } finally {
-      if (pipe) await pipe.close().catch(() => {
-      });
+      if (pipe) await pipe.close();
     }
   }, { label: `export-bundle-${fileKey}`, timeoutMs: 12 * 60 * 1e3 });
   return { exportedDoc, skipped };
@@ -207,6 +214,7 @@ async function pull(options) {
   const selects = Array.isArray(options.select) ? options.select.map((s) => String(s).trim()).filter(Boolean) : String(options.select ?? "").split(",").map((s) => s.trim()).filter(Boolean);
   if (selects.length === 0) throw new Error("pull: select is required");
   if (!options.outDir) throw new Error("pull: outDir is required");
+  const runner = resolveRunnerPort(options.runner, LIVE_EXPORT_RUNNER_METHODS, "pull");
   const index = options.index ?? JSON.parse(readFileSync(resolve(options.indexPath), "utf8"));
   if (!index || typeof index !== "object" || !Array.isArray(index.components) || !Array.isArray(index.sources)) {
     throw new Error("invalid component-index: expected { sources: [], components: [] }");
@@ -220,8 +228,8 @@ async function pull(options) {
   const manifestSources = [];
   const allSkipped = [];
   for (const [fileKey, components] of byFile.entries()) {
-    const sourceMeta = index.sources.find((s) => s.fileKey === fileKey) ?? { fileKey, scope: "common" };
-    const { exportedDoc, skipped } = await runExportForFile(fileKey, components, wrappedJobSource);
+    const sourceMeta = index.sources.find((s) => s.fileKey === fileKey) ?? { fileKey };
+    const { exportedDoc, skipped } = await runExportForFile(fileKey, components, wrappedJobSource, runner);
     allSkipped.push(...skipped);
     if (!exportedDoc) continue;
     const fileDir = join(outDir, fileKey);
@@ -230,9 +238,9 @@ async function pull(options) {
     const exportedComponents = components.filter((c) => exportedSet.has(c.nodeId));
     manifestSources.push({
       fileKey,
-      scope: sourceMeta.scope,
+      ...(sourceMeta.scope !== undefined ? { scope: sourceMeta.scope } : {}),
       name: sourceMeta.name || cleanDoc._origin?.rootName || fileKey,
-      url: sourceMeta.url || `https://www.figma.com/design/${fileKey}`,
+      url: sourceMeta.url || figmaDeepLink(fileKey),
       designPath: `${fileKey}/design.json`,
       assetsCount: writtenAssets.length,
       components: exportedComponents,
@@ -247,10 +255,9 @@ async function pull(options) {
     skipped: allSkipped
   };
   const manifestPath = join(outDir, "manifest.json");
-  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}
-`, "utf8");
+  writeJson(manifestPath, manifest);
   return {
-    ok: true,
+    ok: manifestSources.length > 0,
     manifestPath,
     manifest,
     sources: manifestSources.length,
@@ -262,32 +269,28 @@ async function runExportBundleCli(argv = process.argv.slice(2), io = {}) {
   const stderr = io.stderr ?? process.stderr;
   const args = parseArgs(argv);
   if (args.help) {
-    stdout.write(`${usage()}
-`);
+    stdout.write(`${usage()}\n`);
     return 0;
   }
   if (args.errors.length > 0) {
-    stderr.write(`${args.errors.join("\n")}
-${usage()}
-`);
+    stderr.write(`${args.errors.join("\n")}\n${usage()}\n`);
     return 2;
   }
   const res = await pull({
     indexPath: args.indexPath,
     select: args.selects,
-    outDir: args.outDir
+    outDir: args.outDir,
+    runner: io.runner
   });
-  stdout.write(`${JSON.stringify({ ok: res.ok, manifestPath: res.manifestPath, sources: res.sources, skipped: res.skipped }, null, 2)}
-`);
-  return 0;
+  stdout.write(`${JSON.stringify({ ok: res.ok, manifestPath: res.manifestPath, sources: res.sources, skipped: res.skipped }, null, 2)}\n`);
+  return res.ok ? 0 : 1;
 }
 const invokedPath = process.argv[1] ? resolve(process.argv[1]) : null;
 if (invokedPath && fileURLToPath(import.meta.url) === invokedPath) {
   runExportBundleCli().then((code) => {
     process.exitCode = code;
   }, (error) => {
-    process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }, null, 2)}
-`);
+    process.stderr.write(`${JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) }, null, 2)}\n`);
     process.exitCode = 1;
   });
 }
@@ -298,5 +301,3 @@ export {
   resolveSelections,
   runExportBundleCli
 };
-
-

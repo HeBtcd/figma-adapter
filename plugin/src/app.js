@@ -154,17 +154,10 @@ function renderControls() {
   basketfoldEl.classList.toggle('open', hasBasket);
   app.classList.toggle('compact', !hasBasket && !hasFresh);
 
-  const c = chrome(panel, count || null);
-  if (panel.k === 'idle') {
-    const idleText = hasBasket
-      ? 'Export ' + count + (count === 1 ? ' layer' : ' layers')
-      : 'Export document';
-    setLabel(idleText, 'idle');
-  } else {
-    setLabel(c.label, panel.k);
-  }
+  const c = chrome(panel, count);
+  setLabel(c.label, panel.k);
 
-  go.disabled = panel.k === 'idle' ? false : c.disabled;
+  go.disabled = c.disabled;
   go.dataset.tone = c.tone;
   go.title = c.hint;
   fill.classList.toggle('sweep', c.sweep);

@@ -1,11 +1,25 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildIndexMetaByNodeId,
   extractDesignCanvasParts,
   RESTORE_BUNDLE_SCHEMA
 } from "./design-import-plan.mjs";
+
+export function resolveContainedPath(baseDir, relPath, label = "path") {
+  const base = resolve(baseDir);
+  const abs = resolve(base, String(relPath ?? ""));
+  if (abs !== base && !abs.startsWith(base + sep)) {
+    throw new Error(`${label} escapes base directory: ${relPath}`);
+  }
+  return abs;
+}
+
+export function writeJson(filePath, value) {
+  writeFileSync(resolve(filePath), `${JSON.stringify(value, null, 2)}\n`, "utf8");
+}
+
 function figmaDeepLink(fileKey, nodeId) {
   const base = `https://www.figma.com/design/${encodeURIComponent(String(fileKey ?? ""))}`;
   if (typeof nodeId === "string" && nodeId.length > 0) {
@@ -49,7 +63,13 @@ function loadRawRestoreBundle(bundleDir, options = {}) {
       errors.push(`source ${src.fileKey}: missing designPath`);
       continue;
     }
-    const designAbsPath = join(resolvedDir, src.designPath);
+    let designAbsPath;
+    try {
+      designAbsPath = resolveContainedPath(resolvedDir, src.designPath, "designPath");
+    } catch (err) {
+      errors.push(`source ${src.fileKey}: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
     if (!existsSync(designAbsPath)) {
       errors.push(`source ${src.fileKey}: missing design.json at ${src.designPath}`);
       continue;
@@ -67,9 +87,16 @@ function loadRawRestoreBundle(bundleDir, options = {}) {
     }
     const imagesB64 = {};
     for (const [hash, relPath] of Object.entries(designDoc.images ?? {})) {
-      const byFileKey = join(resolvedDir, src.fileKey, relPath);
-      const byDesignDir = join(dirname(designAbsPath), relPath);
-      const absImg = existsSync(byFileKey) ? byFileKey : byDesignDir;
+      let absImg;
+      try {
+        const fileKeyBase = resolveContainedPath(resolvedDir, src.fileKey, "fileKey");
+        const byFileKey = resolveContainedPath(fileKeyBase, relPath, "imagePath");
+        const byDesignDir = resolveContainedPath(dirname(designAbsPath), relPath, "imagePath");
+        absImg = existsSync(byFileKey) ? byFileKey : byDesignDir;
+      } catch (err) {
+        errors.push(`source ${src.fileKey}: ${err instanceof Error ? err.message : String(err)}`);
+        continue;
+      }
       if (!existsSync(absImg)) {
         if (!allowMissingImages) {
           errors.push(`source ${src.fileKey}: missing referenced image ${relPath}`);
@@ -97,7 +124,7 @@ function loadRestoreBundle(bundleDir) {
       }
       return {
         fileKey: src.fileKey,
-        scope: src.scope || "common",
+        ...(src.scope !== undefined ? { scope: src.scope } : {}),
         name: src.name || src.fileKey,
         url: src.url || figmaDeepLink(src.fileKey),
         dependencies,

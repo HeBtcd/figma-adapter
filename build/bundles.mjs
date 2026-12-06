@@ -7,11 +7,24 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ADAPTER = dirname(HERE);
 const TRANSLATOR = join(ADAPTER, "translator");
+const RESTORE = join(ADAPTER, "restore");
 
 export const BUNDLES = {
   translator: {
     entry: join(TRANSLATOR, "index.mjs"),
     out: join(TRANSLATOR, "translator.bundle.mjs"),
+    platform: "node",
+    format: "esm",
+    target: "node22",
+    minify: true,
+  },
+  nodeBuilder: {
+    entry: join(RESTORE, "node-builder.src.mjs"),
+    out: join(RESTORE, "node-builder.browser.js"),
+    platform: "browser",
+    format: "iife",
+    target: "es2020",
+    minify: true,
   },
 };
 
@@ -29,16 +42,16 @@ export const hasEsbuild = () => {
 export async function buildBundle(name, outfile = BUNDLES[name]?.out) {
   const target = BUNDLES[name];
   if (!target) throw new Error(`unknown bundle: ${name} (${Object.keys(BUNDLES).join(", ")})`);
-  if (!hasEsbuild()) throw new Error("esbuild not found in figma-adapter/node_modules: run 'cd figma-adapter && npm install --no-save esbuild' first");
+  if (!hasEsbuild()) throw new Error("esbuild not found in devDependencies; run 'npm install' first");
   await require("esbuild").build({
-    absWorkingDir: join(HERE, ".."),
+    absWorkingDir: ADAPTER,
     entryPoints: [target.entry],
     outfile,
     bundle: true,
-    minify: true,
-    platform: "node",
-    format: "esm",
-    target: "node22",
+    minify: target.minify,
+    platform: target.platform,
+    format: target.format,
+    target: target.target,
     legalComments: "none",
     logLevel: "warning",
   });

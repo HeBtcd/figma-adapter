@@ -3,16 +3,17 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
+const translatorDir = join(here, "..", "..", "translator");
 const argv = process.argv.slice(2);
 const outIdx = argv.indexOf("--out");
-const outPath = outIdx >= 0 ? argv[outIdx + 1] : join(here, "name.json");
+const outPath = outIdx >= 0 ? argv[outIdx + 1] : join(translatorDir, "name.json");
 const paths = argv.filter((a, i) => !a.startsWith("--") && (outIdx < 0 || i !== outIdx + 1));
 if (!paths.length) {
-  console.error("usage: node translator/name-table.mjs <design.json> [...] [--out name.json]");
+  console.error("usage: node scripts/tables/name-table.mjs <design.json> [...] [--out translator/name.json]");
   process.exit(2);
 }
 
-const parentKind = (set) => set?.type === "COMPONENT_SET" ? "COMPONENT_SET" : set?.isStateGroup ? "isStateGroup" : "any";
+const parentKind = (set) => (set?.type === "COMPONENT_SET" ? "COMPONENT_SET" : set?.isStateGroup ? "isStateGroup" : "any");
 const rules = [
   { componentParent: "COMPONENT_SET", name: "set" },
   { componentParent: "isStateGroup", name: "set" },
@@ -20,11 +21,14 @@ const rules = [
 ];
 const byRule = Object.fromEntries(rules.map((r) => [r.componentParent, 0]));
 
-let instances = 0, matched = 0, external = 0;
+let instances = 0;
+let matched = 0;
+let external = 0;
 const miss = [];
 for (const p of paths) {
   const doc = JSON.parse(readFileSync(p, "utf8"));
-  const byId = new Map(), parentOf = new Map();
+  const byId = new Map();
+  const parentOf = new Map();
   (function w(n, par) {
     byId.set(n.id, n);
     if (par) parentOf.set(n, par);
@@ -49,7 +53,7 @@ for (const p of paths) {
 
 const uncovered = rules.filter((r) => !byRule[r.componentParent]).map((r) => r.componentParent);
 const out = {
-  about: "The name an instance gets by default: a variant's is its component set's, a plain component's its own. Rules are keyed by the shape of the component's parent; evidence counts the instances each rule was checked against. Made by translator/name-table.mjs from decoded docs; re-run when Figma changes.",
+  about: "The name an instance gets by default: a variant's is its component set's, a plain component's its own. Rules are keyed by the shape of the component's parent; evidence counts the instances each rule was checked against. Made by scripts/tables/name-table.mjs from decoded docs; re-run when Figma changes.",
   rules,
   evidence: { instances, matched, external, byRule, uncovered },
 };

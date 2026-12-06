@@ -1,29 +1,57 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { parseFigWithFormat, nodeId } from "./fig-codec.mjs";
-import { NON_VIEW, ALIAS, PROJ_CODEC, PAINT_MEMBERS } from "./member-rules.mjs";
-import { hex, makeDecode, makeResolvedGeo } from "./document-library.mjs";
+import { parseFigWithFormat, nodeId, coerceBlobBytes } from "./fig-codec.mjs";
+import { NON_VIEW, ALIAS, PROJ_CODEC, PAINT_MEMBERS, IMAGE_REF_MEMBERS } from "./member-rules.mjs";
+import {
+  hex,
+  extOf,
+  guidStr,
+  canonicalizeNode,
+  decComponentPropDefs,
+  makeDecode,
+  makeResolvedGeo,
+} from "./document-library.mjs";
 
 export function fig2design(inPath, outPath, { coverage: COV_PATH } = {}) {
   const figBytes = new Uint8Array(readFileSync(inPath));
   const doc = parseFigWithFormat(figBytes);
 
-  const DECODE = makeDecode(makeResolvedGeo(doc));
+  const DECODE = makeDecode(makeResolvedGeo(doc), doc);
+
+  const defKeyById = new Map();
+  const defMetaById = new Map();
+  for (const n of doc.nodes) {
+    if (!Array.isArray(n.componentPropDefs)) continue;
+    const defs = decComponentPropDefs(n.componentPropDefs);
+    if (!defs) continue;
+    for (const def of n.componentPropDefs) {
+      if (!def || def.isDeleted || !def.id || !def.name) continue;
+      const id = guidStr(def.id);
+      const type = def.type === "BOOL" ? "BOOLEAN" : def.type;
+      const key = type === "VARIANT" ? def.name : `${def.name}#${id}`;
+      defKeyById.set(id, key);
+      defMetaById.set(id, { key, type });
+    }
+  }
 
   const positionOf = (n) => String(n.parentIndex?.position ?? "");
-  const kidsOf = (n) =>
+  const kidsOf = (n, includeInternal = false) =>
     (doc.childrenMap.get(nodeId(n)) ?? [])
-      .filter((k) => k.internalOnly !== true)
+      .filter((k) => includeInternal || k.internalOnly !== true)
       .sort((a, b) => (positionOf(a) < positionOf(b) ? -1 : positionOf(a) > positionOf(b) ? 1 : 0));
 
-  const carriedOf = (n) => {
+  const carriedOf = (n, u) => {
     const out = {};
     for (const p of n.pluginData ?? []) {
       const key = p?.key;
       if (typeof key !== "string" || !key.startsWith("_carry.")) continue;
       const field = key.slice("_carry.".length);
-      try { out[field] = JSON.parse(p.value); } catch { continue; }
+      try {
+        out[field] = JSON.parse(p.value);
+      } catch (err) {
+        (u._carryErrors ??= []).push({ key, error: String(err?.message || err) });
+      }
     }
     return out;
   };
@@ -32,7 +60,7 @@ export function fig2design(inPath, outPath, { coverage: COV_PATH } = {}) {
   const uncovered = {};
   const imageAliasGlobal = {};
 
-  const toView = (kiwi, parentDesign) => {
+  const toView = (kiwi, includeInternal = false) => {
     const design = { id: nodeId(kiwi), type: kiwi.type };
     const u = {};
     const spell = {};
@@ -44,36 +72,55 @@ export function fig2design(inPath, outPath, { coverage: COV_PATH } = {}) {
       }
       if (ALIAS[k]) {
         const canon = ALIAS[k];
-        if (design[canon] === undefined && kiwi[canon] === undefined) { design[canon] = v; spell[canon] = k; }
-        else u[k] = v;
+        if (design[canon] === undefined && kiwi[canon] === undefined) {
+          design[canon] = v;
+          spell[canon] = k;
+        } else {
+          u[k] = v;
+        }
         continue;
       }
       const codec = PROJ_CODEC[k];
       if (codec) {
         let out;
-        try { out = DECODE[codec](v, kiwi, k); } catch { out = undefined; }
-        if (out === undefined) { u[k] = v; design[k] = v; continue; }
-        else if (out !== null && typeof out === "object" && ("design" in out || "unc" in out)) {
+        try {
+          out = DECODE[codec](v, kiwi, k);
+        } catch (err) {
+          (u._codecErrors ??= {})[k] = String(err?.message || err);
+          out = undefined;
+        }
+        if (out === undefined) {
+          u[k] = v;
+          design[k] = v;
+          continue;
+        } else if (out !== null && typeof out === "object" && ("design" in out || "unc" in out)) {
           if (out.design != null) design[k] = out.design;
           if (out.unc !== undefined) u[k] = out.unc;
+        } else if (out !== null) {
+          design[k] = out;
         }
-        else if (out !== null) design[k] = out;
         continue;
       }
       design[k] = v;
     }
     if (Object.keys(spell).length) u._spell = spell;
 
-    const c = carriedOf(kiwi);
+    canonicalizeNode(design, u, { defKeyById, defMetaById });
+
+    const c = carriedOf(kiwi, u);
     if (c.imageAliases && typeof c.imageAliases === "object") {
       const ia = c.imageAliases;
       delete c.imageAliases;
-      for (const role of ["fillPaints", "strokePaints"])
-        for (const p of design[role] ?? [])
-          for (const k of ["image", "imageThumbnail"])
+      for (const role of PAINT_MEMBERS) {
+        for (const p of design[role] ?? []) {
+          for (const k of IMAGE_REF_MEMBERS) {
             if (p?.[k]?.hash && ia[p[k].hash]) p[k] = { ...p[k], hash: ia[p[k].hash] };
-      for (const [w, d] of Object.entries(ia))
+          }
+        }
+      }
+      for (const [w, d] of Object.entries(ia)) {
         (imageAliasGlobal[w] ??= []).includes(d) || imageAliasGlobal[w].push(d);
+      }
     }
     if (Object.keys(c).length) {
       carried[design.id] = c;
@@ -81,14 +128,13 @@ export function fig2design(inPath, outPath, { coverage: COV_PATH } = {}) {
     }
     if (Object.keys(u).length) uncovered[design.id] = u;
 
-    const built = kidsOf(kiwi).map((k) => toView(k, design)).filter(Boolean);
+    const built = kidsOf(kiwi, includeInternal).map((k) => toView(k, includeInternal)).filter(Boolean);
     if (built.length) design.children = built;
     return design;
   };
 
-
   const rootNode = doc.nodes.find((n) => n.type === "DOCUMENT");
-  const documentNode = rootNode ? toView(rootNode) : { id: "0:0", type: "DOCUMENT", name: "Document", children: [] };
+  const documentNode = rootNode ? toView(rootNode, false) : { id: "0:0", type: "DOCUMENT", name: "Document", children: [] };
   const internalId = (n) => {
     for (let p = n, seen = new Set(); p && !seen.has(p); ) {
       seen.add(p);
@@ -100,11 +146,33 @@ export function fig2design(inPath, outPath, { coverage: COV_PATH } = {}) {
   };
   const internalNodes = doc.nodes.filter(internalId);
   const viewIds = new Set();
-  (function mark(n) { viewIds.add(n.id); (n.children ?? []).forEach(mark); })(documentNode);
+  (function mark(n) {
+    viewIds.add(n.id);
+    (n.children ?? []).forEach(mark);
+  })(documentNode);
   const internalSet = new Set(internalNodes.map(nodeId));
   const orphanNodes = doc.nodes.filter((n) => !viewIds.has(nodeId(n)) && !internalSet.has(nodeId(n)));
+
+  const depRoots = internalNodes.filter((n) => {
+    if (n.type === "CANVAS") return false;
+    const pg = n.parentIndex?.guid ? `${n.parentIndex.guid.sessionID}:${n.parentIndex.guid.localID}` : null;
+    const parent = pg ? doc.nodeMap.get(pg) : null;
+    return !parent || parent.type === "CANVAS" || parent.type === "DOCUMENT";
+  });
+  if (depRoots.length) {
+    const depViews = depRoots.map((n) => toView(n, true)).filter(Boolean);
+    if (depViews.length && !(documentNode.children ?? []).some((c) => c.id === "0:dependencies")) {
+      (documentNode.children ??= []).push({
+        id: "0:dependencies",
+        type: "CANVAS",
+        name: "Internal Only Canvas",
+        internalOnly: true,
+        children: depViews,
+      });
+    }
+  }
+
   const safeName = (k) => String(k).replace(/[^A-Za-z0-9._-]+/g, "_");
-  const extOf = (b) => b?.[0] === 0x89 && b[1] === 0x50 ? ".png" : b?.[0] === 0xFF && b[1] === 0xD8 ? ".jpg" : b?.[0] === 0x47 && b[1] === 0x49 ? ".gif" : b?.[0] === 0x52 && b[1] === 0x49 ? ".webp" : ".png";
   const images = {};
   const outDir = dirname(resolve(outPath));
   for (const [k, v] of doc.images ?? []) {
@@ -116,16 +184,31 @@ export function fig2design(inPath, outPath, { coverage: COV_PATH } = {}) {
     images[wireKey] = rel;
     for (const key of imageAliasGlobal[wireKey] ?? []) images[key] = rel;
   }
-  const blobs = (doc.message.blobs ?? []).map((b) => Buffer.from(b.bytes ?? b).toString("base64"));
+  const blobs = (doc.message.blobs ?? []).map((b) => {
+    const bytes = coerceBlobBytes(b);
+    if (!bytes) throw new Error("fig2design: malformed blob entry in message.blobs");
+    return Buffer.from(bytes).toString("base64");
+  });
   const schemaChunk = doc.rawChunks?.[0]?.length ? Buffer.from(doc.rawChunks[0]).toString("base64") : undefined;
   const envelope = {};
-  for (const [k, v] of Object.entries(doc.message ?? {}))
+  for (const [k, v] of Object.entries(doc.message ?? {})) {
     if (k !== "nodeChanges" && k !== "blobs" && v !== undefined) envelope[k] = v;
+  }
   const designDoc = {
     name: documentNode.name ?? "fig-restore",
     document: documentNode,
     images,
-    _fig: { uncovered, blobs, schemaChunk, envelope, internalNodes, orphanNodes, meta: doc.meta, thumbnail: doc.thumbnail },
+    _fig: {
+      uncovered,
+      blobs,
+      schemaChunk,
+      envelope,
+      internalNodes,
+      orphanNodes,
+      meta: doc.meta,
+      ...(doc.metaError ? { metaError: doc.metaError } : {}),
+      thumbnail: doc.thumbnail,
+    },
   };
 
   mkdirSync(dirname(resolve(outPath)), { recursive: true });

@@ -1,14 +1,35 @@
 export function zipStore(files) {
+  if (!Array.isArray(files)) throw new Error("zipStore: files array required");
+  if (files.length > 0xffff) throw new Error(`zipStore: too many entries (${files.length} > 65535)`);
   const enc = new TextEncoder();
   const parts = [];
   const central = [];
+  const seenNames = new Set();
   let offset = 0;
 
   for (const f of files) {
+    if (!f || typeof f.name !== "string" || !f.name) {
+      throw new Error("zipStore: every entry must have a non-empty string name");
+    }
+    if (seenNames.has(f.name)) {
+      throw new Error(`zipStore: duplicate entry name ${JSON.stringify(f.name)}`);
+    }
+    seenNames.add(f.name);
+    const data = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
+    if (data.length > 0xffffffff) {
+      throw new Error(`zipStore: entry ${f.name} exceeds 4GB ZIP32 limit`);
+    }
     const name = enc.encode(f.name);
-    const crc = crc32(f.data);
+    if (name.length > 0xffff) {
+      throw new Error(`zipStore: entry name ${f.name} exceeds 65535 bytes`);
+    }
+    const crc = crc32(data);
+    const localLen = 30 + name.length;
+    if (offset + localLen + data.length > 0xffffffff) {
+      throw new Error("zipStore: archive exceeds 4GB ZIP32 limit");
+    }
 
-    const local = new Uint8Array(30 + name.length);
+    const local = new Uint8Array(localLen);
     const lv = new DataView(local.buffer);
     lv.setUint32(0, 0x04034b50, true);
     lv.setUint16(4, 20, true);
@@ -17,12 +38,12 @@ export function zipStore(files) {
     lv.setUint16(10, 0, true);
     lv.setUint16(12, 0x21, true);
     lv.setUint32(14, crc, true);
-    lv.setUint32(18, f.data.length, true);
-    lv.setUint32(22, f.data.length, true);
+    lv.setUint32(18, data.length, true);
+    lv.setUint32(22, data.length, true);
     lv.setUint16(26, name.length, true);
     lv.setUint16(28, 0, true);
     local.set(name, 30);
-    parts.push(local, f.data);
+    parts.push(local, data);
 
     const cd = new Uint8Array(46 + name.length);
     const cv = new DataView(cd.buffer);
@@ -34,14 +55,14 @@ export function zipStore(files) {
     cv.setUint16(12, 0, true);
     cv.setUint16(14, 0x21, true);
     cv.setUint32(16, crc, true);
-    cv.setUint32(20, f.data.length, true);
-    cv.setUint32(24, f.data.length, true);
+    cv.setUint32(20, data.length, true);
+    cv.setUint32(24, data.length, true);
     cv.setUint16(28, name.length, true);
     cv.setUint32(42, offset, true);
     cd.set(name, 46);
     central.push(cd);
 
-    offset += local.length + f.data.length;
+    offset += local.length + data.length;
   }
 
   const cdSize = central.reduce((a, c) => a + c.length, 0);

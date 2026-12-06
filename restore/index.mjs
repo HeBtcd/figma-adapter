@@ -27,7 +27,15 @@ import {
   loadRestoreBundle,
   NODE_BUILDER_BROWSER_PATH
 } from "./restore-bundle.mjs";
+import {
+  LIVE_EXPORT_RUNNER_METHODS,
+  LIVE_IMPORT_RUNNER_METHODS,
+  resolveRunnerPort
+} from "./runtime.mjs";
+
 export {
+  LIVE_EXPORT_RUNNER_METHODS,
+  LIVE_IMPORT_RUNNER_METHODS,
   NODE_BUILDER_BROWSER_PATH,
   RESTORE_BUNDLE_SCHEMA,
   RESTORE_PLAN_SCHEMA,
@@ -41,6 +49,7 @@ export {
   mergeTwoDesignDocs,
   pull,
   push,
+  resolveRunnerPort,
   resolveSelections,
   resolveTargetFileKey,
   runExportBundleCli,

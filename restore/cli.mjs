@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRestorePlan } from "./design-import-plan.mjs";
-import { loadRawRestoreBundle, loadRestoreBundle } from "./restore-bundle.mjs";
+import { loadRawRestoreBundle, loadRestoreBundle, writeJson } from "./restore-bundle.mjs";
+
 function usage() {
   return [
     "Usage: node restore/cli.mjs <command> [arguments]",
@@ -12,12 +12,6 @@ function usage() {
     "  load-bundle <bundle-dir> [out.json]",
     "  create-plan <bundle-dir> <target-file-key> <out-plan.json> [--page name] [--columns n] [--refuse-keys csv]"
   ].join("\n");
-}
-function readJson(path) {
-  return JSON.parse(readFileSync(resolve(path), "utf8"));
-}
-function writeJson(path, value) {
-  writeFileSync(resolve(path), `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }
 function emit(value, outPath) {
   const text = `${JSON.stringify(value, null, 2)}\n`;

@@ -4,8 +4,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRestorePlan } from './design-import-plan.mjs';
-import { loadRawRestoreBundle, NODE_BUILDER_BROWSER_PATH } from './restore-bundle.mjs';
-import { loadHeadlessRuntime } from './runtime.mjs';
+import { loadRawRestoreBundle, NODE_BUILDER_BROWSER_PATH, writeJson } from './restore-bundle.mjs';
+import { LIVE_IMPORT_RUNNER_METHODS, resolveRunnerPort } from './runtime.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const jobPath = join(here, 'import-design.job.js');
@@ -15,18 +15,30 @@ function usage() {
     'Usage: node restore/import-design.mjs --bundle <bundle-dir> --target-url <copy-url|new> --out <out-dir> [options]',
     '',
     'Options:',
-    '  --page <name>         target page name (default: "Restored Components")',
-    '  --refuse-keys <csv>   additional protected fileKeys to refuse',
-    '  --columns <n>         showcase columns per source section (default: 2)',
+    '  --page <name>              target page name (default: "Imported Design")',
+    '  --refuse-keys <csv>        additional protected fileKeys to refuse',
+    '  --columns <n>              columns per source section (default: 2)',
+    '  --allow-missing-images     tolerate missing images in bundle (default: fail closed)',
   ].join('\n');
 }
 
 function parseArgs(argv) {
-  const args = { bundleDir: null, targetUrl: null, outDir: null, pageName: undefined, refuseKeys: [], columns: undefined, help: false, errors: [] };
+  const args = {
+    bundleDir: null,
+    targetUrl: null,
+    outDir: null,
+    pageName: undefined,
+    refuseKeys: [],
+    columns: undefined,
+    allowMissingImages: false,
+    help: false,
+    errors: [],
+  };
   const valueFlags = new Set(['--bundle', '--target-url', '--out', '--page', '--refuse-keys', '--columns']);
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') args.help = true;
+    else if (arg === '--allow-missing-images') args.allowMissingImages = true;
     else if (valueFlags.has(arg)) {
       const val = argv[i + 1];
       if (!val || val.startsWith('--')) args.errors.push(`${arg}: missing value`);
@@ -55,7 +67,7 @@ function parseArgs(argv) {
 
 export function resolveTargetFileKey(targetUrl) {
   if (targetUrl === 'new') return 'new';
-  const match = String(targetUrl ?? '').match(/\/(?:design|file)\/([A-Za-z0-9]{10,40})/);
+  const match = String(targetUrl ?? '').match(/\/(?:design|file|board|slides|proto)\/([A-Za-z0-9]{10,40})/);
   return match ? match[1] : null;
 }
 
@@ -75,10 +87,6 @@ function savePng(preview, outPath) {
   };
 }
 
-function writeJson(filePath, value) {
-  writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-}
-
 export async function push(options) {
   if (!options || typeof options !== 'object') {
     throw new Error('push: options object is required');
@@ -93,7 +101,7 @@ export async function push(options) {
   const targetFileKey = resolveTargetFileKey(options.targetUrl);
   if (!targetFileKey) throw new Error(`unable to parse Figma fileKey from ${JSON.stringify(options.targetUrl)}`);
 
-  const loaded = loadRawRestoreBundle(options.bundleDir, { allowMissingImages: true });
+  const loaded = loadRawRestoreBundle(options.bundleDir, { allowMissingImages: options.allowMissingImages === true });
   if (!loaded.ok) throw new Error(loaded.errors.join('; '));
 
   const planResult = createRestorePlan({ ...loaded.manifest, sources: loaded.loadedSources }, {
@@ -101,8 +109,18 @@ export async function push(options) {
     refuseFileKeys: options.refuseKeys ?? [],
     pageName: options.pageName,
     columns: options.columns,
+    layout: options.layout,
+    font: options.font,
+    ownership: options.ownership,
+    allowCurrentPageFallback: options.allowCurrentPageFallback,
   });
   if (!planResult.ok) throw new Error(`restore plan refused: ${planResult.errors.join('; ')}`);
+
+  const { awaitWritable, bootApi, evalOrThrow, openDoc, withFigmaLock } = resolveRunnerPort(
+    options.runner,
+    LIVE_IMPORT_RUNNER_METHODS,
+    'push',
+  );
 
   const outDir = resolve(options.outDir);
   mkdirSync(outDir, { recursive: true });
@@ -114,7 +132,7 @@ export async function push(options) {
     summary: planResult.plan.summary,
     sources: planResult.plan.sources.map((s) => ({
       fileKey: s.fileKey,
-      scope: s.scope,
+      ...(s.scope !== undefined ? { scope: s.scope } : {}),
       name: s.name,
       dependencyCount: s.dependencies.length,
       dependencyCycles: s.dependencyCycles,
@@ -135,7 +153,6 @@ export async function push(options) {
   let exitCode = 0;
   let hookResult;
 
-  const { awaitWritable, bootApi, evalOrThrow, openDoc, sleep, withFigmaLock } = await loadHeadlessRuntime();
   await withFigmaLock(async () => {
     let pipe = null;
     try {
@@ -206,8 +223,11 @@ export async function push(options) {
       throw error;
     } finally {
       if (pipe) {
-        await sleep(12000);
-        await pipe.close().catch(() => {});
+        try {
+          await pipe.close();
+        } catch (closeErr) {
+          evidence.closeError = String((closeErr && closeErr.message) || closeErr);
+        }
       }
     }
   }, { label: 'import-design-restore', timeoutMs: 20 * 60 * 1000 });
@@ -235,6 +255,8 @@ export async function runImportDesignCli(argv = process.argv.slice(2), io = {}) 
     pageName: args.pageName,
     refuseKeys: args.refuseKeys,
     columns: args.columns,
+    allowMissingImages: args.allowMissingImages,
+    runner: io.runner,
   });
 
   stdout.write(`${JSON.stringify({ ok: evidence.ok, pageId: evidence.pageId, readback: evidence.readback, notesCount: evidence.notes?.length ?? 0, problems: evidence.problems }, null, 2)}\n`);

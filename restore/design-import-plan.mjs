@@ -1,4 +1,5 @@
 import { figmaDeepLink } from './restore-bundle.mjs';
+import { wireUnitToFigma, wireTransformToArray, wirePaintToFigma } from './wire-figma.mjs';
 
 export const RESTORE_BUNDLE_SCHEMA = 'component-restore-bundle/1';
 export const RESTORE_PLAN_SCHEMA = 'component-design-restore-plan/1';
@@ -95,88 +96,19 @@ export function toposortDependencies(depNodes = []) {
   return { ordered, cycles };
 }
 
-export function wireUnitToFigma(u) {
-  if (!u || typeof u !== 'object') return undefined;
-  const rawUnit = u.units ?? u.unit;
-  if (rawUnit === 'PIXELS' || rawUnit === 'PERCENT') {
-    return { value: Number(u.value ?? 0), unit: rawUnit };
-  }
-  if (rawUnit === 'AUTO') return { unit: 'AUTO' };
-  return undefined;
-}
-
-export function wireTransformToArray(t) {
-  if (!t || typeof t !== 'object') return undefined;
-  if (Array.isArray(t)) return t;
-  return [
-    [Number(t.m00 ?? 1), Number(t.m01 ?? 0), Number(t.m02 ?? 0)],
-    [Number(t.m10 ?? 0), Number(t.m11 ?? 1), Number(t.m12 ?? 0)],
-  ];
-}
-
-export function wirePaintToFigma(paint, imageHashMap = null) {
-  if (!paint || typeof paint !== 'object' || !paint.type) return null;
-  const baseOpacity = paint.opacity === undefined ? 1 : Number(paint.opacity);
-  const out = {
-    type: String(paint.type),
-    visible: paint.visible !== false,
-    blendMode: String(paint.blendMode ?? 'NORMAL'),
-  };
-
-  if (out.type === 'SOLID') {
-    const c = paint.color ?? { r: 0, g: 0, b: 0 };
-    const colorAlpha = c.a === undefined ? 1 : Number(c.a);
-    out.color = {
-      r: Number(c.r ?? 0),
-      g: Number(c.g ?? 0),
-      b: Number(c.b ?? 0),
-    };
-    out.opacity = Math.max(0, Math.min(1, baseOpacity * colorAlpha));
-    return out;
-  }
-
-  if (out.type.startsWith('GRADIENT_')) {
-    out.opacity = Math.max(0, Math.min(1, baseOpacity));
-    out.gradientStops = (paint.gradientStops ?? []).map((stop) => ({
-      position: Number(stop.position ?? 0),
-      color: {
-        r: Number(stop.color?.r ?? 0),
-        g: Number(stop.color?.g ?? 0),
-        b: Number(stop.color?.b ?? 0),
-        a: stop.color?.a === undefined ? 1 : Number(stop.color.a),
-      },
-    }));
-    const gt = wireTransformToArray(paint.gradientTransform);
-    if (gt) out.gradientTransform = gt;
-    return out;
-  }
-
-  if (out.type === 'IMAGE') {
-    const oldHash = paint.image?.hash ?? paint.imageHash ?? null;
-    const mapped = imageHashMap && oldHash
-      ? (imageHashMap instanceof Map ? imageHashMap.get(oldHash) : imageHashMap[oldHash])
-      : oldHash;
-    if (!mapped) return null;
-    out.imageHash = mapped;
-    out.opacity = Math.max(0, Math.min(1, baseOpacity));
-    out.scaleMode = String(paint.imageScaleMode ?? paint.scaleMode ?? 'FILL');
-    const it = wireTransformToArray(paint.transform ?? paint.imageTransform);
-    if (it) out.imageTransform = it;
-    return out;
-  }
-
-  return null;
-}
+export { wireUnitToFigma, wireTransformToArray, wirePaintToFigma };
 
 export function extractDesignCanvasParts(designDoc) {
   const canvases = designDoc.document.children;
-  const depCanvas = canvases.find((c) => c.id === '0:dependencies');
-  const mainCanvases = canvases.filter((c) => c.id !== '0:dependencies');
+  const isDepCanvas = (c) => c.id === '0:dependencies' || c.internalOnly === true;
+  const depCanvases = canvases.filter(isDepCanvas);
+  const mainCanvases = canvases.filter((c) => !isDepCanvas(c));
   const roots = [];
   for (const canvas of mainCanvases) {
     for (const child of canvas.children ?? []) roots.push(child);
   }
-  const sortedDeps = toposortDependencies(depCanvas?.children ?? []);
+  const depNodes = depCanvases.flatMap((c) => c.children ?? []);
+  const sortedDeps = toposortDependencies(depNodes);
   return {
     dependencies: sortedDeps.ordered,
     dependencyCycles: sortedDeps.cycles,
@@ -190,7 +122,7 @@ export function buildIndexMetaByNodeId(fileKey, components = []) {
     indexMetaByNodeId[c.nodeId] = {
       key: c.key,
       name: c.name,
-      scope: c.scope,
+      ...(c.scope !== undefined ? { scope: c.scope } : {}),
       variants: Array.isArray(c.variants) ? c.variants.length : 0,
       propDefsCount: c.propDefs ? Object.keys(c.propDefs).length : 0,
       propDefs: c.propDefs && typeof c.propDefs === 'object' ? c.propDefs : undefined,
@@ -230,9 +162,6 @@ export function createRestorePlan(bundle, options = {}) {
   }
 
   const sortedSources = [...sources].sort((a, b) => {
-    const aCommon = a.scope === 'common' ? 0 : 1;
-    const bCommon = b.scope === 'common' ? 0 : 1;
-    if (aCommon !== bCommon) return aCommon - bCommon;
     const scopeDiff = compareText(String(a.scope ?? ''), String(b.scope ?? ''));
     return scopeDiff !== 0 ? scopeDiff : compareText(String(a.fileKey), String(b.fileKey));
   });
@@ -257,7 +186,7 @@ export function createRestorePlan(bundle, options = {}) {
 
     plannedSources.push({
       fileKey: src.fileKey,
-      scope: src.scope || 'common',
+      ...(src.scope !== undefined ? { scope: src.scope } : {}),
       name: src.name || src.fileKey,
       url: src.url || figmaDeepLink(src.fileKey),
       dependencies,
@@ -268,18 +197,39 @@ export function createRestorePlan(bundle, options = {}) {
     });
   }
 
+  const ownership = options.ownership && typeof options.ownership === 'object'
+    ? {
+        namespace: String(options.ownership.namespace || 'figma_adapter_restore'),
+        marker: String(options.ownership.marker || 'owned'),
+      }
+    : {
+        namespace: 'figma_adapter_restore',
+        marker: 'owned',
+      };
+
+  const font = options.font && typeof options.font === 'object'
+    ? options.font
+    : {
+        regular: { family: 'Inter', style: 'Regular' },
+        bold: { family: 'Inter', style: 'Bold' },
+      };
+
+  const layout = options.layout && typeof options.layout === 'object'
+    ? options.layout
+    : {};
+
   return {
     ok: true,
     plan: {
       schema: RESTORE_PLAN_SCHEMA,
       targetFileKey,
       refuseFileKeys: Array.from(refuseSet).sort(compareText),
-      pageName: typeof options.pageName === 'string' && options.pageName.trim() ? options.pageName.trim() : 'Restored Components',
+      pageName: typeof options.pageName === 'string' && options.pageName.trim() ? options.pageName.trim() : 'Imported Design',
       columns: Number.isInteger(options.columns) && options.columns >= 1 ? options.columns : 2,
-      ownership: {
-        namespace: 'component_design_restore',
-        marker: 'owned',
-      },
+      allowCurrentPageFallback: options.allowCurrentPageFallback === true,
+      ownership,
+      font,
+      layout,
       summary: {
         sources: plannedSources.length,
         roots: totalRoots,

@@ -1,7 +1,4 @@
 globalThis.__rtJob = async function (figma) {
-  for (let i = 0; i < 60; i++) {
-    try { figma.root.children; break; } catch (e) { await new Promise((r) => setTimeout(r, 1000)); }
-  }
   await figma.loadAllPagesAsync();
 
   const payload = globalThis.__rtPayload ?? {};
@@ -33,14 +30,27 @@ globalThis.__rtJob = async function (figma) {
     restoredComponentSets: 0,
     restoredComponents: 0,
     restoredComponentProperties: 0,
+    missingMasters: 0,
   };
 
   const mark = (node) => {
-    try { node.setSharedPluginData(ns, marker, node.id); } catch {}
+    if (typeof node.setSharedPluginData === 'function') {
+      try {
+        node.setSharedPluginData(ns, marker, node.id);
+      } catch (err) {
+        notes.push(`setSharedPluginData refused on ${node.id}: ${String((err && err.message) || err)}`);
+      }
+    }
     return node;
   };
   const markValue = (node) => {
-    try { return node.getSharedPluginData(ns, marker); } catch { return ''; }
+    if (typeof node.getSharedPluginData !== 'function') return '';
+    try {
+      return node.getSharedPluginData(ns, marker);
+    } catch (err) {
+      notes.push(`getSharedPluginData refused on ${node.id}: ${String((err && err.message) || err)}`);
+      return '';
+    }
   };
 
   let targetPage = figma.root.children.find((p) => p.type === 'PAGE' && p.name === plan.pageName) ?? null;
@@ -50,6 +60,9 @@ globalThis.__rtJob = async function (figma) {
       targetPage = figma.createPage();
       targetPage.name = plan.pageName;
     } catch (error) {
+      if (plan.allowCurrentPageFallback !== true) {
+        throw new Error(`createPage refused (${String((error && error.message) || error)}); pass allowCurrentPageFallback=true to reuse currentPage`);
+      }
       usedFallbackPage = true;
       targetPage = figma.currentPage;
       notes.push(`createPage refused (${String((error && error.message) || error)}); reused page "${targetPage.name}"`);
@@ -88,37 +101,33 @@ globalThis.__rtJob = async function (figma) {
   if (typeof globalThis.__figmaCodecBuild !== 'function') {
     throw new Error('missing globalThis.__figmaCodecBuild runtime (load node-builder.browser.js first)');
   }
+  const fontCfg = plan.font && typeof plan.font === 'object' ? plan.font : {};
+  const layoutCfg = plan.layout && typeof plan.layout === 'object' ? plan.layout : {};
   const {
     ensureFont,
     registerImages,
     buildDependencies,
     buildNode,
     installComponentProperties,
-  } = globalThis.__figmaCodecBuild(figma, { mark, notes, stats });
+  } = globalThis.__figmaCodecBuild(figma, {
+    mark,
+    notes,
+    problems,
+    stats,
+    fallbackFonts: Array.isArray(fontCfg.fallbackFonts) ? fontCfg.fallbackFonts : undefined,
+  });
 
-  const uiRegularFont = await ensureFont({ family: 'Microsoft YaHei', style: 'Regular' });
-  const uiBoldFont = await ensureFont({ family: 'Microsoft YaHei', style: 'Bold' });
-
-  const COLORS = {
-    canvasBg: { r: 0.945, g: 0.961, b: 0.976 },
-    bannerBg: { r: 0.067, g: 0.094, b: 0.153 },
-    bannerMuted: { r: 0.796, g: 0.835, b: 0.882 },
-    surface: { r: 0.973, g: 0.980, b: 0.988 },
-    cardBg: { r: 1, g: 1, b: 1 },
-    stageBg: { r: 0.118, g: 0.161, b: 0.231 },
-    border: { r: 0.886, g: 0.910, b: 0.941 },
-    ink: { r: 0.059, g: 0.090, b: 0.165 },
-    muted: { r: 0.392, g: 0.455, b: 0.545 },
-    commonAccent: { r: 0.145, g: 0.388, b: 0.922 },
-    commonTint: { r: 0.859, g: 0.918, b: 0.996 },
-    businessAccent: { r: 0.486, g: 0.227, b: 0.929 },
-    businessTint: { r: 0.929, g: 0.914, b: 0.996 },
-    linkBlue: { r: 0.145, g: 0.388, b: 0.922 },
-    white: { r: 1, g: 1, b: 1 },
-    shelfBg: { r: 0.925, g: 0.945, b: 0.969 },
-  };
+  const uiRegularFont = await ensureFont(fontCfg.regular ?? { family: 'Inter', style: 'Regular' });
+  const uiBoldFont = await ensureFont(fontCfg.bold ?? { family: 'Inter', style: 'Bold' });
+  const padding = Number.isFinite(Number(layoutCfg.padding)) ? Number(layoutCfg.padding) : 32;
+  const itemSpacing = Number.isFinite(Number(layoutCfg.itemSpacing)) ? Number(layoutCfg.itemSpacing) : 24;
+  const canvasBg = layoutCfg.backgroundColor ?? { r: 0.96, g: 0.96, b: 0.97 };
+  const surfaceBg = layoutCfg.surfaceColor ?? { r: 1, g: 1, b: 1 };
+  const inkColor = layoutCfg.inkColor ?? { r: 0.1, g: 0.12, b: 0.15 };
+  const linkColor = layoutCfg.linkColor ?? { r: 0.15, g: 0.39, b: 0.92 };
   const solid = (rgb, opacity = 1) => [{ type: 'SOLID', color: rgb, opacity }];
-  const makeUiFrame = (parent, name, opts = {}) => {
+
+  const makeFrame = (parent, name, opts = {}) => {
     const f = mark(figma.createFrame());
     f.name = name;
     if (opts.layoutMode && opts.layoutMode !== 'NONE') {
@@ -128,101 +137,55 @@ globalThis.__rtJob = async function (figma) {
       f.primaryAxisAlignItems = opts.primaryAxisAlignItems || 'MIN';
       f.counterAxisAlignItems = opts.counterAxisAlignItems || 'MIN';
       f.itemSpacing = opts.itemSpacing ?? 0;
-      f.paddingLeft = opts.paddingLeft ?? opts.padding ?? 0;
-      f.paddingRight = opts.paddingRight ?? opts.padding ?? 0;
-      f.paddingTop = opts.paddingTop ?? opts.padding ?? 0;
-      f.paddingBottom = opts.paddingBottom ?? opts.padding ?? 0;
+      f.paddingLeft = opts.padding ?? 0;
+      f.paddingRight = opts.padding ?? 0;
+      f.paddingTop = opts.padding ?? 0;
+      f.paddingBottom = opts.padding ?? 0;
     }
     f.fills = opts.fills ?? [];
-    if (opts.strokes) {
-      f.strokes = opts.strokes;
-      f.strokeWeight = opts.strokeWeight ?? 1;
-    } else {
-      f.strokes = [];
-    }
+    f.strokes = [];
     if (typeof opts.cornerRadius === 'number') f.cornerRadius = opts.cornerRadius;
     f.clipsContent = opts.clipsContent === true;
     parent.appendChild(f);
     if (opts.width && opts.height) f.resize(opts.width, opts.height);
-    if (opts.fillWidth) f.layoutSizingHorizontal = 'FILL';
     return f;
   };
+
   const hyperlinkNodes = [];
-  const makeUiText = (parent, chars, opts = {}) => {
+  const makeText = (parent, chars, opts = {}) => {
     const t = mark(figma.createText());
     t.name = opts.name || 'Text';
     t.fontName = opts.bold ? uiBoldFont : uiRegularFont;
     t.fontSize = opts.fontSize ?? 13;
     t.characters = String(chars ?? '');
-    t.fills = solid(opts.color ?? COLORS.ink);
+    t.fills = solid(opts.color ?? inkColor);
     parent.appendChild(t);
-    if (opts.fillWidth) {
-      t.layoutSizingHorizontal = 'FILL';
-      t.textAutoResize = 'HEIGHT';
-    } else {
-      t.textAutoResize = 'WIDTH_AND_HEIGHT';
-    }
+    t.textAutoResize = 'WIDTH_AND_HEIGHT';
     if (opts.hyperlink) {
-      try {
-        if (t.characters.length > 0) {
-          t.setRangeHyperlink(0, t.characters.length, { type: 'URL', value: opts.hyperlink });
-          hyperlinkNodes.push({ node: t, expectedUrl: opts.hyperlink });
-        }
-      } catch {}
+      if (t.characters.length > 0) {
+        t.setRangeHyperlink(0, t.characters.length, { type: 'URL', value: opts.hyperlink });
+        hyperlinkNodes.push({ node: t, expectedUrl: opts.hyperlink });
+      }
     }
     return t;
   };
-  const makeBadge = (parent, label, bg, fg) => {
-    const pill = makeUiFrame(parent, `Badge/${label}`, {
-      layoutMode: 'HORIZONTAL',
-      paddingLeft: 10,
-      paddingRight: 10,
-      paddingTop: 4,
-      paddingBottom: 4,
-      cornerRadius: 999,
-      fills: solid(bg),
-      primaryAxisAlignItems: 'CENTER',
-      counterAxisAlignItems: 'CENTER',
-    });
-    makeUiText(pill, label, { bold: true, fontSize: 11, color: fg, name: 'BadgeText' });
-    return pill;
-  };
 
-  const root = makeUiFrame(targetPage, 'RestoredComponentDirectory', {
+  const root = makeFrame(targetPage, 'ImportedDesign', {
     layoutMode: 'VERTICAL',
-    padding: 48,
-    itemSpacing: 36,
-    cornerRadius: 24,
-    fills: solid(COLORS.canvasBg),
+    padding,
+    itemSpacing,
+    fills: solid(canvasBg),
   });
   root.x = fallbackX;
   root.y = 0;
 
-  const banner = makeUiFrame(root, 'DirectoryBanner', {
-    layoutMode: 'VERTICAL',
-    paddingLeft: 32,
-    paddingRight: 32,
-    paddingTop: 26,
-    paddingBottom: 26,
-    itemSpacing: 10,
-    cornerRadius: 16,
-    fills: solid(COLORS.bannerBg),
-    fillWidth: true,
-  });
-  makeUiText(banner, 'Restored Component Directory (Live Editable Figma Primitives)', {
-    bold: true,
-    fontSize: 26,
-    color: COLORS.white,
-  });
-  makeUiText(
-    banner,
-    `${plan.summary.sources} sources · ${plan.summary.roots} live component roots · ${plan.summary.dependencies} dependency masters · ${plan.summary.images} images`,
-    { fontSize: 14, color: COLORS.bannerMuted },
-  );
+  if (typeof layoutCfg.title === 'string' && layoutCfg.title.trim()) {
+    makeText(root, layoutCfg.title.trim(), { bold: true, fontSize: 18, name: 'Title' });
+  }
 
-  const sectionsRow = makeUiFrame(root, 'SourceSections', {
+  const sectionsRow = makeFrame(root, 'Sources', {
     layoutMode: 'HORIZONTAL',
-    itemSpacing: 48,
+    itemSpacing,
     counterAxisAlignItems: 'MIN',
   });
 
@@ -244,166 +207,77 @@ globalThis.__rtJob = async function (figma) {
 
   for (const src of plan.sources) {
     stats.restoredSources += 1;
-    const isCommon = src.scope === 'common';
-    const accent = isCommon ? COLORS.commonAccent : COLORS.businessAccent;
-    const tint = isCommon ? COLORS.commonTint : COLORS.businessTint;
-
     const ctx = registerImages(src.imagesB64);
 
-    const sectionFrame = makeUiFrame(sectionsRow, `Source/${src.fileKey}`, {
+    const sectionFrame = makeFrame(sectionsRow, `Source/${src.fileKey}`, {
       layoutMode: 'VERTICAL',
-      padding: 28,
-      itemSpacing: 24,
-      cornerRadius: 20,
-      fills: solid(COLORS.surface),
-      strokes: solid(COLORS.border),
-      strokeWeight: 1,
+      padding: Math.round(padding * 0.75),
+      itemSpacing: Math.round(itemSpacing * 0.75),
+      fills: solid(surfaceBg),
     });
 
-    const sectionHeader = makeUiFrame(sectionFrame, 'SourceHeader', {
-      layoutMode: 'VERTICAL',
-      padding: 20,
-      itemSpacing: 8,
-      cornerRadius: 14,
-      fills: solid(COLORS.cardBg),
-      strokes: solid(COLORS.border),
-      strokeWeight: 1,
-      fillWidth: true,
-    });
-    const titleRow = makeUiFrame(sectionHeader, 'SourceTitleRow', {
-      layoutMode: 'HORIZONTAL',
-      itemSpacing: 12,
-      primaryAxisAlignItems: 'SPACE_BETWEEN',
-      counterAxisAlignItems: 'CENTER',
-      fillWidth: true,
-    });
-    makeUiText(titleRow, src.name, { bold: true, fontSize: 20, color: COLORS.ink, fillWidth: true });
-    makeBadge(titleRow, src.scope, tint, accent);
+    if (layoutCfg.showSourceHeader === true) {
+      makeText(sectionFrame, src.name, { bold: true, fontSize: 16, name: 'SourceName' });
+      if (src.url) {
+        makeText(sectionFrame, src.url, { fontSize: 11, color: linkColor, hyperlink: src.url, name: 'SourceLink' });
+      }
+    }
 
-    const metaRow = makeUiFrame(sectionHeader, 'SourceMetaRow', {
-      layoutMode: 'HORIZONTAL',
+    if (src.dependencies.length > 0) {
+      const depRow = makeFrame(sectionFrame, '_Dependencies', {
+        layoutMode: 'HORIZONTAL',
+        itemSpacing: 16,
+        counterAxisAlignItems: 'MIN',
+      });
+      await buildDependencies(src.dependencies, depRow, ctx);
+    }
+
+    const grid = makeFrame(sectionFrame, 'Roots', {
+      layoutMode: 'VERTICAL',
       itemSpacing: 16,
-      counterAxisAlignItems: 'CENTER',
-      fillWidth: true,
-    });
-    makeUiText(
-      metaRow,
-      `fileKey: ${src.fileKey} · ${src.roots.length} showcase items · ${src.dependencies.length} dependency masters`,
-      { fontSize: 12, color: COLORS.muted, fillWidth: true },
-    );
-    makeUiText(metaRow, 'Open Source File ->', {
-      bold: true,
-      fontSize: 12,
-      color: COLORS.linkBlue,
-      hyperlink: src.url,
-    });
-
-    const depShelf = makeUiFrame(sectionFrame, '_Dependencies', {
-      layoutMode: 'VERTICAL',
-      padding: 16,
-      itemSpacing: 12,
-      cornerRadius: 12,
-      fills: solid(COLORS.shelfBg),
-      strokes: solid(COLORS.border),
-      strokeWeight: 1,
-      fillWidth: true,
-    });
-    makeUiText(depShelf, `Local Dependency Masters (${src.dependencies.length})`, {
-      bold: true,
-      fontSize: 12,
-      color: COLORS.muted,
-    });
-    const depRow = makeUiFrame(depShelf, 'DependenciesRow', {
-      layoutMode: 'HORIZONTAL',
-      itemSpacing: 16,
-      counterAxisAlignItems: 'MIN',
-    });
-    await buildDependencies(src.dependencies, depRow, ctx);
-
-    const grid = makeUiFrame(sectionFrame, 'ShowcaseGrid', {
-      layoutMode: 'VERTICAL',
-      itemSpacing: 20,
     });
     const cols = plan.columns || 2;
     for (let i = 0; i < src.roots.length; i += cols) {
       const slice = src.roots.slice(i, i + cols);
-      const row = makeUiFrame(grid, `ShowcaseRow/${Math.floor(i / cols)}`, {
+      const row = makeFrame(grid, `Row/${Math.floor(i / cols)}`, {
         layoutMode: 'HORIZONTAL',
-        itemSpacing: 20,
+        itemSpacing: 16,
         counterAxisAlignItems: 'MIN',
       });
 
       for (const rootSpec of slice) {
         stats.restoredRoots += 1;
         const meta = src.indexMetaByNodeId?.[rootSpec.id] ?? {};
-        const card = makeUiFrame(row, `ShowcaseCard/${rootSpec.id}`, {
+        const cell = makeFrame(row, `Root/${rootSpec.id}`, {
           layoutMode: 'VERTICAL',
-          padding: 20,
-          itemSpacing: 14,
-          cornerRadius: 14,
-          fills: solid(COLORS.cardBg),
-          strokes: solid(COLORS.border),
-          strokeWeight: 1,
+          itemSpacing: 8,
         });
 
-        const topBar = makeUiFrame(card, 'CardTopBar', {
-          layoutMode: 'HORIZONTAL',
-          itemSpacing: 10,
-          primaryAxisAlignItems: 'SPACE_BETWEEN',
-          counterAxisAlignItems: 'CENTER',
-          fillWidth: true,
-        });
-        makeUiText(topBar, meta.name || rootSpec.name || rootSpec.id, {
-          bold: true,
-          fontSize: 15,
-          color: COLORS.ink,
-          fillWidth: true,
-        });
-        const kindLabel = rootSpec.type === 'COMPONENT_SET'
-          ? `SET · ${(rootSpec.children ?? []).length}`
-          : 'COMP';
-        makeBadge(topBar, kindLabel, tint, accent);
-
-        const stagePad = 24;
-        const rawW = Math.max(48, Math.round(Number(rootSpec.size?.x ?? 240)));
-        const rawH = Math.max(48, Math.round(Number(rootSpec.size?.y ?? 120)));
-        const stage = makeUiFrame(card, 'EditableStage', {
+        const rawW = Math.max(1, Math.round(Number(rootSpec.size?.x ?? 100)));
+        const rawH = Math.max(1, Math.round(Number(rootSpec.size?.y ?? 100)));
+        const stage = makeFrame(cell, 'Stage', {
           layoutMode: 'NONE',
-          cornerRadius: 10,
-          fills: solid(COLORS.stageBg),
-          width: Math.max(360, rawW + stagePad * 2),
-          height: rawH + stagePad * 2,
+          width: rawW,
+          height: rawH,
           clipsContent: false,
         });
 
         const builtRoot = await buildNode(rootSpec, stage, ctx, false);
-        builtRoot.x = stagePad;
-        builtRoot.y = stagePad;
+        builtRoot.x = 0;
+        builtRoot.y = 0;
         await installComponentProperties(builtRoot, rootSpec, ctx, meta.propDefs);
-        const finalW = Math.max(360, Math.round((builtRoot.width || rawW) + stagePad * 2));
-        const finalH = Math.max(64, Math.round((builtRoot.height || rawH) + stagePad * 2));
+        const finalW = Math.max(1, Math.round(builtRoot.width || rawW));
+        const finalH = Math.max(1, Math.round(builtRoot.height || rawH));
         if (Math.abs(stage.width - finalW) > 1 || Math.abs(stage.height - finalH) > 1) {
           stage.resize(finalW, finalH);
         }
 
-        const bottomBar = makeUiFrame(card, 'CardFooter', {
-          layoutMode: 'HORIZONTAL',
-          itemSpacing: 12,
-          primaryAxisAlignItems: 'SPACE_BETWEEN',
-          counterAxisAlignItems: 'CENTER',
-          fillWidth: true,
-        });
-        makeUiText(bottomBar, `source ${rootSpec.id} · restored ${builtRoot.id}`, {
-          fontSize: 11,
-          color: COLORS.muted,
-          fillWidth: true,
-        });
-        if (meta.deepLink) {
-          makeUiText(bottomBar, 'Open in Source ->', {
-            bold: true,
+        if (layoutCfg.showSourceHeader === true && meta.deepLink) {
+          makeText(cell, meta.name || rootSpec.name || rootSpec.id, {
             fontSize: 11,
-            color: COLORS.linkBlue,
+            color: linkColor,
             hyperlink: meta.deepLink,
+            name: 'RootLink',
           });
         }
 
@@ -425,7 +299,11 @@ globalThis.__rtJob = async function (figma) {
   let verifiedHyperlinks = 0;
   for (const item of hyperlinkNodes) {
     let hl = null;
-    try { hl = item.node.getRangeHyperlink(0, 1); } catch {}
+    try {
+      hl = item.node.getRangeHyperlink(0, 1);
+    } catch (err) {
+      problems.push(`hyperlink read failed (${item.expectedUrl}): ${String((err && err.message) || err)}`);
+    }
     if (hl && hl.type === 'URL' && hl.value === item.expectedUrl) verifiedHyperlinks += 1;
     else problems.push(`hyperlink mismatch: ${item.expectedUrl}`);
   }

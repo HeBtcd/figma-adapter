@@ -23,3 +23,7 @@ export const PROJ_CODEC = {};
 for (const m of PAINT_MEMBERS) PROJ_CODEC[m] = "paints";
 for (const m of GEOMETRY_MEMBERS) PROJ_CODEC[m] = "geometry";
 for (const m of wireMembers("PluginData[]")) PROJ_CODEC[m] = "pluginData";
+PROJ_CODEC.effects = "effects";
+PROJ_CODEC.booleanOperation = "booleanOperation";
+PROJ_CODEC.lineHeight = "numberUnits";
+PROJ_CODEC.letterSpacing = "numberUnits";

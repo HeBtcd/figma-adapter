@@ -1,4 +1,3 @@
-
 export const FRAME = {
   width: 280,
   pad: 12,
@@ -31,22 +30,39 @@ export function percent(done, total) {
   return Math.min(99, Math.floor((done / total) * 100));
 }
 
-export function chrome(panel, selected) {
+export function chrome(panel, selected = 0) {
   const base = { fill: "", sweep: false, hint: "" };
+  const count = Number(selected) || 0;
   switch (panel.k) {
     case "idle":
-      return { ...base, tone: "idle", label: "Export", disabled: selected === 0 };
+      return {
+        ...base,
+        tone: "idle",
+        label: count > 0 ? `Export ${count} ${count === 1 ? "layer" : "layers"}` : "Export document",
+        disabled: false,
+      };
     case "running": {
       const p = percent(panel.done, panel.total);
-      return { ...base, tone: "running", label: p === null ? "Exporting" : `Exporting ${p}%`,
-        disabled: true, fill: p === null ? "" : `${p}%`, sweep: p === null };
+      return {
+        ...base,
+        tone: "running",
+        label: p === null ? "Exporting" : `Exporting ${p}%`,
+        disabled: true,
+        fill: p === null ? "" : `${p}%`,
+        sweep: p === null,
+      };
     }
     case "saved":
       return { ...base, tone: "saved", label: "Saved", disabled: true };
     case "failed":
-      return { ...base, tone: "failed", label: "Retry", disabled: false,
-        hint: String(panel.error).split("\n")[0] };
+      return {
+        ...base,
+        tone: "failed",
+        label: "Retry",
+        disabled: false,
+        hint: String(panel.error).split("\n")[0],
+      };
     default:
-      return { ...base, tone: "idle", label: "Export", disabled: true };
+      return { ...base, tone: "idle", label: "Export document", disabled: true };
   }
 }
