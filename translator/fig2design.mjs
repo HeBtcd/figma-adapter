@@ -7,6 +7,7 @@ import {
   hex,
   extOf,
   guidStr,
+  buildFieldOfEnum,
   canonicalizeNode,
   decComponentPropDefs,
   makeDecode,
@@ -16,6 +17,7 @@ import {
 export function fig2design(inPath, outPath, { coverage: COV_PATH } = {}) {
   const figBytes = new Uint8Array(readFileSync(inPath));
   const doc = parseFigWithFormat(figBytes);
+  const fieldOfEnum = buildFieldOfEnum(doc.schema);
 
   const DECODE = makeDecode(makeResolvedGeo(doc), doc);
 
@@ -68,6 +70,7 @@ export function fig2design(inPath, outPath, { coverage: COV_PATH } = {}) {
       if (v === undefined) continue;
       if (NON_VIEW.has(k)) {
         if (k === "internalOnly") u.internalOnly = v;
+        else if (k === "parentIndex") u.parentIndex = v;
         continue;
       }
       if (ALIAS[k]) {
@@ -105,7 +108,7 @@ export function fig2design(inPath, outPath, { coverage: COV_PATH } = {}) {
     }
     if (Object.keys(spell).length) u._spell = spell;
 
-    canonicalizeNode(design, u, { defKeyById, defMetaById });
+    canonicalizeNode(design, u, { defKeyById, defMetaById, fieldOfEnum });
 
     const c = carriedOf(kiwi, u);
     if (c.imageAliases && typeof c.imageAliases === "object") {

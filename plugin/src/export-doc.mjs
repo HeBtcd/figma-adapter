@@ -4,6 +4,14 @@ globalThis.__rtJob = async function (figma, options = {}) {
     INSTANCE: "INSTANCE", FRAME: "FRAME", GROUP: "GROUP", TEXT: "TEXT", VECTOR: "VECTOR",
     ELLIPSE: "ELLIPSE", LINE: "LINE", BOOLEAN_OPERATION: "BOOLEAN_OPERATION",
     SECTION: "SECTION", SLICE: "SLICE", STAR: "STAR", POLYGON: "REGULAR_POLYGON",
+    SLOT: "SLOT", TEXT_PATH: "TEXT_PATH", TRANSFORM_GROUP: "TRANSFORM",
+    TABLE: "TABLE", TABLE_CELL: "TABLE_CELL", CONNECTOR: "CONNECTOR",
+    STICKY: "STICKY", SHAPE_WITH_TEXT: "SHAPE_WITH_TEXT", WIDGET: "WIDGET",
+    CODE_BLOCK: "CODE_BLOCK", MEDIA: "MEDIA", STAMP: "STAMP",
+    HIGHLIGHT: "HIGHLIGHT", WASHI_TAPE: "WASHI_TAPE",
+    SLIDE: "SLIDE", SLIDE_ROW: "SLIDE_ROW", SLIDE_GRID: "SLIDE_GRID",
+    MODULE: "MODULE", CODE_INSTANCE: "CODE_INSTANCE", REPEATER: "REPEATER",
+    CMS_RICH_TEXT: "CMS_RICH_TEXT",
   };
   const KNOWN_BOOL_OPS = new Set(["UNION", "INTERSECT", "SUBTRACT", "EXCLUDE"]);
   const KNOWN_EFFECTS = new Set(["DROP_SHADOW", "INNER_SHADOW", "LAYER_BLUR", "BACKGROUND_BLUR"]);
@@ -29,6 +37,10 @@ globalThis.__rtJob = async function (figma, options = {}) {
     "fillGeometry", "strokeGeometry", "booleanOperation", "mainComponent", "overrides", "key",
     "gridColumnCount", "gridRowCount", "gridColumnGap", "gridRowGap",
     "gridColumnAnchorIndex", "gridRowAnchorIndex", "gridColumnSpan", "gridRowSpan",
+    "uniformScaleFactor", "scaleFactor", "overrideStash", "detachedSymbolId", "detachedInfo",
+    "propsAreBubbled", "exposedInstances", "nestedInstanceResizeEnabled",
+    "openTypeFeatures", "listOptions", "indentationLevel", "fontWeight",
+    "isAsset", "isExposedInstance", "variantProperties", "handleMirroring",
   ]);
   const EXTRA_WATCH_KEYS = [
     "constrainProportions", "devStatus", "annotations", "playbackSettings",
@@ -89,10 +101,39 @@ globalThis.__rtJob = async function (figma, options = {}) {
     const imageFiles = [];
     const masters = new Map();
     const masterNodes = new Map();
+    const birthStamped = new Set();
     const setOf = new Map();
     const emitted = new Set();
     const rasterNodes = [];
+    const rasterKeys = new Set();
+    const emittedPaths = new Set();
     const unsupported = [];
+
+    const emitUniqueImage = (path, b64) => {
+      if (emittedPaths.has(path)) return;
+      emittedPaths.add(path);
+      emitImage(imageFiles, path, b64);
+    };
+
+    const pruneOverlappingRoots = (roots) => {
+      const unique = [];
+      const seenIds = new Set();
+      for (const r of roots ?? []) {
+        if (!r || !r.id || seenIds.has(r.id)) continue;
+        seenIds.add(r.id);
+        unique.push(r);
+      }
+      return unique.filter((r) => {
+        const visited = new Set([r.id]);
+        let cur = r.parent;
+        while (cur && cur.id && !visited.has(cur.id)) {
+          if (seenIds.has(cur.id)) return false;
+          visited.add(cur.id);
+          cur = cur.parent;
+        }
+        return true;
+      });
+    };
 
     const recordUnsupported = (id, member, reason, detail) => {
       const entry = { id, member, reason };
@@ -136,41 +177,66 @@ globalThis.__rtJob = async function (figma, options = {}) {
       if (!["RECTANGLE", "FRAME"].includes(n.type)) return false;
       return visibleFill(n) && radiiOf(n).some((r) => typeof r === "number" && r > 0);
     };
-    const queueRaster = (n) => {
+    const queueRaster = (n, key = n.id) => {
       if (!needsRaster(n)) return;
+      if (rasterKeys.has(key)) return;
       if ((n.children ?? []).length > 0 && n.type !== "BOOLEAN_OPERATION") {
         recordUnsupported(n.id, "raster", "container has children; skipped read-only raster to avoid document mutation");
         return;
       }
-      rasterNodes.push(n);
+      rasterKeys.add(key);
+      rasterNodes.push(key === n.id ? n : { node: n, key });
     };
 
     const LOOK_KEYS = [
-      "fills", "strokes", "strokeWeight", "width", "height",
-      "cornerRadius", "topLeftRadius", "topRightRadius", "bottomLeftRadius", "bottomRightRadius",
+      "fills", "strokes", "strokeWeight",
+      "strokeTopWeight", "strokeBottomWeight", "strokeLeftWeight", "strokeRightWeight",
+      "strokeAlign", "strokeJoin", "strokeCap", "dashPattern",
+      "opacity", "blendMode", "effects", "rotation",
+      "width", "height",
+      "cornerRadius", "cornerSmoothing",
+      "topLeftRadius", "topRightRadius", "bottomLeftRadius", "bottomRightRadius",
+      "booleanOperation", "arcData", "pointCount", "innerRadius", "vectorPaths",
     ];
     const lookOf = (n) => {
       const o = { width: n.width, height: n.height };
-      for (const k of LOOK_KEYS) if (k in n) o[k] = n[k] === figma.mixed ? "mixed" : n[k];
+      for (const k of LOOK_KEYS) {
+        try {
+          if (k in n) o[k] = n[k] === figma.mixed ? "mixed" : n[k];
+        } catch {
+          o[k] = "__throws__";
+        }
+      }
       return JSON.stringify(o);
     };
     const memberById = (mc, id) => mc.findOne((x) => x.id === id);
     const queueInstanceRasters = async (inst, mc) => {
       if (options?.disableRaster || !mc) return;
-      const seen = new Set();
-      for (const n of inst.findAll(() => true)) {
-        if (n.type === "INSTANCE" || !needsRaster(n)) continue;
-        if ((n.children ?? []).length > 0 && n.type !== "BOOLEAN_OPERATION") {
-          recordUnsupported(n.id, "raster", "container has children; skipped read-only raster to avoid document mutation");
-          continue;
+      const walk = async (container, activeMc) => {
+        for (const c of container.children ?? []) {
+          if (c.type === "INSTANCE") {
+            let nestedMc = null;
+            try { nestedMc = await c.getMainComponentAsync(); } catch {}
+            if (nestedMc) await walk(c, nestedMc);
+            continue;
+          }
+          if (needsRaster(c)) {
+            if ((c.children ?? []).length > 0 && c.type !== "BOOLEAN_OPERATION") {
+              recordUnsupported(c.id, "raster", "container has children; skipped read-only raster to avoid document mutation");
+            } else if (!rasterKeys.has(c.id)) {
+              const sid = c.id.split(";").pop();
+              const mm = activeMc ? memberById(activeMc, sid) : null;
+              if (!mm || lookOf(c) !== lookOf(mm)) {
+                queueRaster(c, c.id);
+              }
+            }
+          }
+          if (c.type !== "BOOLEAN_OPERATION" && Array.isArray(c.children) && c.children.length) {
+            await walk(c, activeMc);
+          }
         }
-        const sid = n.id.split(";").pop();
-        if (seen.has(sid)) continue;
-        seen.add(sid);
-        const mm = memberById(mc, sid);
-        if (mm && lookOf(n) === lookOf(mm)) continue;
-        rasterNodes.push({ node: n, key: n.id });
-      }
+      };
+      await walk(inst, mc);
     };
 
     const mapPaint = (p, id) => {
@@ -220,6 +286,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
 
     const membersOf = (n) => {
       const d = {};
+      const mixedFields = [];
       d.type = TYPE_MAP[n.type] ?? n.type;
       if (!TYPE_MAP[n.type]) recordUnsupported(n.id, "type", "unsupported node type", n.type);
       d.name = n.name;
@@ -239,24 +306,36 @@ globalThis.__rtJob = async function (figma, options = {}) {
       if (n.visible !== undefined) d.visible = n.visible;
       if (n.locked) d.locked = true;
       if (Array.isArray(n.fills)) d.fillPaints = n.fills.map((p) => mapPaint(p, n.id)).filter(Boolean);
-      else if (n.fills === figma.mixed) recordUnsupported(n.id, "fills", "mixed fills outside TEXT");
+      else if (n.fills === figma.mixed) {
+        mixedFields.push("fills");
+        if (n.type !== "TEXT") recordUnsupported(n.id, "fills", "mixed fills outside TEXT");
+      }
       if (Array.isArray(n.strokes)) d.strokePaints = n.strokes.map((p) => mapPaint(p, n.id)).filter(Boolean);
-      else if (n.strokes === figma.mixed) recordUnsupported(n.id, "strokes", "mixed strokes");
+      else if (n.strokes === figma.mixed) {
+        mixedFields.push("strokes");
+        recordUnsupported(n.id, "strokes", "mixed strokes");
+      }
       if (n.strokeWeight === figma.mixed) {
+        mixedFields.push("strokeWeight");
         d.borderStrokeWeightsIndependent = true;
         d.borderTopWeight = n.strokeTopWeight;
         d.borderBottomWeight = n.strokeBottomWeight;
         d.borderLeftWeight = n.strokeLeftWeight;
         d.borderRightWeight = n.strokeRightWeight;
       } else if (n.strokeWeight !== undefined) d.strokeWeight = n.strokeWeight;
-      if (n.strokeAlign) d.strokeAlign = n.strokeAlign;
-      if (n.strokeJoin) d.strokeJoin = n.strokeJoin;
-      if (typeof n.strokeCap === "string") d.strokeCap = n.strokeCap;
+      if (n.strokeAlign === figma.mixed) mixedFields.push("strokeAlign");
+      else if (typeof n.strokeAlign === "string") d.strokeAlign = n.strokeAlign;
+      if (n.strokeJoin === figma.mixed) mixedFields.push("strokeJoin");
+      else if (typeof n.strokeJoin === "string") d.strokeJoin = n.strokeJoin;
+      if (n.strokeCap === figma.mixed) mixedFields.push("strokeCap");
+      else if (typeof n.strokeCap === "string") d.strokeCap = n.strokeCap;
       if (typeof n.strokeMiterLimit === "number") d.strokeMiterAngle = n.strokeMiterLimit;
       if (Array.isArray(n.dashPattern) && n.dashPattern.length) d.dashPattern = n.dashPattern;
       if (Array.isArray(n.effects)) d.effects = mapEffects(n.effects, n.id);
-      if (n.cornerRadius === figma.mixed) d.rectangleCornerRadiiIndependent = true;
-      else if (n.cornerRadius !== undefined) d.cornerRadius = n.cornerRadius;
+      if (n.cornerRadius === figma.mixed) {
+        mixedFields.push("cornerRadius");
+        d.rectangleCornerRadiiIndependent = true;
+      } else if (n.cornerRadius !== undefined) d.cornerRadius = n.cornerRadius;
       if (typeof n.cornerSmoothing === "number" && n.cornerSmoothing > 0) d.cornerSmoothing = n.cornerSmoothing;
       for (const [api, wire] of [
         ["topLeftRadius", "rectangleTopLeftCornerRadius"],
@@ -285,28 +364,58 @@ globalThis.__rtJob = async function (figma, options = {}) {
       if (typeof n.minHeight === "number") d.minHeight = n.minHeight;
       if (typeof n.maxHeight === "number") d.maxHeight = n.maxHeight;
       if (typeof n.overflowDirection === "string") d.overflowDirection = n.overflowDirection;
-      if ("layoutMode" in n && n.layoutMode && n.layoutMode !== "NONE") {
-        d.stackMode = n.layoutMode;
-        if (n.itemSpacing !== undefined) d.stackSpacing = n.itemSpacing;
-        if (n.layoutWrap !== undefined) d.layoutWrap = n.layoutWrap;
-        if (n.counterAxisSpacing !== undefined && n.counterAxisSpacing !== null) d.counterAxisSpacing = n.counterAxisSpacing;
-        if (typeof n.counterAxisAlignContent === "string") d.counterAxisAlignContent = n.counterAxisAlignContent;
-        if (typeof n.itemReverseZIndex === "boolean") d.itemReverseZIndex = n.itemReverseZIndex;
-        if (typeof n.strokesIncludedInLayout === "boolean") d.strokesIncludedInLayout = n.strokesIncludedInLayout;
-        if (n.primaryAxisAlignItems) d.stackPrimaryAlignItems = n.primaryAxisAlignItems;
-        if (n.counterAxisAlignItems) d.stackCounterAlignItems = n.counterAxisAlignItems;
-        const SIZE_MAP = { FIXED: "FIXED", AUTO: "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE" };
-        if (n.primaryAxisSizingMode) d.stackPrimarySizing = SIZE_MAP[n.primaryAxisSizingMode] ?? n.primaryAxisSizingMode;
-        if (n.counterAxisSizingMode) d.stackCounterSizing = SIZE_MAP[n.counterAxisSizingMode] ?? n.counterAxisSizingMode;
-        if (n.paddingLeft !== undefined) d.stackHorizontalPadding = n.paddingLeft;
-        if (n.paddingTop !== undefined) d.stackVerticalPadding = n.paddingTop;
-        if (n.paddingBottom !== undefined) d.stackPaddingBottom = n.paddingBottom;
-        if (n.paddingRight !== undefined) d.stackPaddingRight = n.paddingRight;
-        if (n.layoutMode === "GRID") {
-          if (typeof n.gridColumnCount === "number") d.gridColumnCount = n.gridColumnCount;
-          if (typeof n.gridRowCount === "number") d.gridRowCount = n.gridRowCount;
-          if (typeof n.gridColumnGap === "number") d.gridColumnGap = n.gridColumnGap;
-          if (typeof n.gridRowGap === "number") d.gridRowGap = n.gridRowGap;
+      if ("layoutMode" in n && n.layoutMode) {
+        d.layoutMode = n.layoutMode;
+        if (n.layoutMode !== "NONE") {
+          d.stackMode = n.layoutMode;
+          if (n.itemSpacing !== undefined) {
+            d.itemSpacing = n.itemSpacing;
+            d.stackSpacing = n.itemSpacing;
+          }
+          if (n.layoutWrap !== undefined) d.layoutWrap = n.layoutWrap;
+          if (n.counterAxisSpacing !== undefined && n.counterAxisSpacing !== null) d.counterAxisSpacing = n.counterAxisSpacing;
+          if (typeof n.counterAxisAlignContent === "string") d.counterAxisAlignContent = n.counterAxisAlignContent;
+          if (typeof n.itemReverseZIndex === "boolean") d.itemReverseZIndex = n.itemReverseZIndex;
+          if (typeof n.strokesIncludedInLayout === "boolean") d.strokesIncludedInLayout = n.strokesIncludedInLayout;
+          if (n.primaryAxisAlignItems) {
+            d.primaryAxisAlignItems = n.primaryAxisAlignItems;
+            d.stackPrimaryAlignItems = n.primaryAxisAlignItems;
+          }
+          if (n.counterAxisAlignItems) {
+            d.counterAxisAlignItems = n.counterAxisAlignItems;
+            d.stackCounterAlignItems = n.counterAxisAlignItems;
+          }
+          const SIZE_MAP = { FIXED: "FIXED", AUTO: "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE" };
+          if (n.primaryAxisSizingMode) {
+            d.primaryAxisSizingMode = n.primaryAxisSizingMode;
+            d.stackPrimarySizing = SIZE_MAP[n.primaryAxisSizingMode] ?? n.primaryAxisSizingMode;
+          }
+          if (n.counterAxisSizingMode) {
+            d.counterAxisSizingMode = n.counterAxisSizingMode;
+            d.stackCounterSizing = SIZE_MAP[n.counterAxisSizingMode] ?? n.counterAxisSizingMode;
+          }
+          if (n.paddingLeft !== undefined) {
+            d.paddingLeft = n.paddingLeft;
+            d.stackHorizontalPadding = n.paddingLeft;
+          }
+          if (n.paddingTop !== undefined) {
+            d.paddingTop = n.paddingTop;
+            d.stackVerticalPadding = n.paddingTop;
+          }
+          if (n.paddingBottom !== undefined) {
+            d.paddingBottom = n.paddingBottom;
+            d.stackPaddingBottom = n.paddingBottom;
+          }
+          if (n.paddingRight !== undefined) {
+            d.paddingRight = n.paddingRight;
+            d.stackPaddingRight = n.paddingRight;
+          }
+          if (n.layoutMode === "GRID") {
+            if (typeof n.gridColumnCount === "number") d.gridColumnCount = n.gridColumnCount;
+            if (typeof n.gridRowCount === "number") d.gridRowCount = n.gridRowCount;
+            if (typeof n.gridColumnGap === "number") d.gridColumnGap = n.gridColumnGap;
+            if (typeof n.gridRowGap === "number") d.gridRowGap = n.gridRowGap;
+          }
         }
       }
       if (typeof n.gridColumnAnchorIndex === "number") d.gridColumnAnchorIndex = n.gridColumnAnchorIndex;
@@ -320,12 +429,31 @@ globalThis.__rtJob = async function (figma, options = {}) {
       }
       if (n.boundVariables && Object.keys(n.boundVariables).length > 0) d.boundVariables = n.boundVariables;
       for (const styleKey of ["fillStyleId", "strokeStyleId", "effectStyleId", "textStyleId"]) {
-        if (n[styleKey] === figma.mixed) recordUnsupported(n.id, styleKey, "mixed style id");
-        else if (typeof n[styleKey] === "string" && n[styleKey]) d[styleKey] = n[styleKey];
+        if (n[styleKey] === figma.mixed) {
+          mixedFields.push(styleKey);
+          recordUnsupported(n.id, styleKey, "mixed style id");
+        } else if (typeof n[styleKey] === "string" && n[styleKey]) d[styleKey] = n[styleKey];
       }
       if (Array.isArray(n.reactions) && n.reactions.length > 0) { d.reactions = n.reactions; }
       if (Array.isArray(n.exportSettings) && n.exportSettings.length > 0) { d.exportSettings = n.exportSettings; }
       if (typeof n.description === "string" && n.description.length > 0) d.description = n.description;
+
+      const scaleFactor = typeof n.uniformScaleFactor === "number"
+        ? n.uniformScaleFactor
+        : typeof n.scaleFactor === "number"
+          ? n.scaleFactor
+          : undefined;
+      if (scaleFactor !== undefined) d.uniformScaleFactor = scaleFactor;
+      if (n.overrideStash !== undefined && n.overrideStash !== null) d.overrideStash = n.overrideStash;
+      if (n.detachedSymbolId !== undefined && n.detachedSymbolId !== null) d.detachedSymbolId = n.detachedSymbolId;
+      if (n.detachedInfo !== undefined && n.detachedInfo !== null) d.detachedInfo = n.detachedInfo;
+      if (typeof n.propsAreBubbled === "boolean") d.propsAreBubbled = n.propsAreBubbled;
+      if (Array.isArray(n.exposedInstances) && n.exposedInstances.length > 0) {
+        d.exposedInstanceIds = n.exposedInstances.map((x) => (typeof x === "string" ? x : x?.id)).filter(Boolean);
+      }
+      if (typeof n.nestedInstanceResizeEnabled === "boolean") {
+        d.nestedInstanceResizeEnabled = n.nestedInstanceResizeEnabled;
+      }
 
       if (n.arcData) d.arcData = n.arcData;
       if (typeof n.pointCount === "number") d.pointCount = n.pointCount;
@@ -367,6 +495,10 @@ globalThis.__rtJob = async function (figma, options = {}) {
         if (n.hyperlink && n.hyperlink !== figma.mixed) d.hyperlink = n.hyperlink;
         if (typeof n.leadingTrim === "string") d.leadingTrim = n.leadingTrim;
         if (typeof n.listSpacing === "number") d.listSpacing = n.listSpacing;
+        if (n.listOptions && n.listOptions !== figma.mixed) d.listOptions = n.listOptions;
+        if (typeof n.indentationLevel === "number") d.indentationLevel = n.indentationLevel;
+        if (n.openTypeFeatures && n.openTypeFeatures !== figma.mixed) d.openTypeFeatures = n.openTypeFeatures;
+        if (typeof n.fontWeight === "number") d.fontWeight = n.fontWeight;
         const RANGED = {
           fontName: (v) => ({
             family: v.family,
@@ -374,16 +506,43 @@ globalThis.__rtJob = async function (figma, options = {}) {
             ...(v.postscript ? { postscript: v.postscript } : {}),
           }),
           fontSize: (v) => v,
+          fontWeight: (v) => v,
           letterSpacing: (v) => numUnits(v, n.id, "letterSpacing"),
           lineHeight: (v) => numUnits(v, n.id, "lineHeight"),
           textCase: (v) => v,
-          fills: (v) => v.map((p) => mapPaint(p, n.id)).filter(Boolean),
+          textDecoration: (v) => v,
+          hyperlink: (v) => v,
+          listOptions: (v) => v,
+          indentationLevel: (v) => v,
+          paragraphSpacing: (v) => v,
+          paragraphIndent: (v) => v,
+          openTypeFeatures: (v) => v,
+          textStyleId: (v) => v,
+          fillStyleId: (v) => v,
+          fills: (v) => (Array.isArray(v) ? v.map((p) => mapPaint(p, n.id)).filter(Boolean) : undefined),
         };
         const WIRE = { fills: "fillPaints" };
         const mixed = Object.keys(RANGED).filter((k) => n[k] === figma.mixed);
-        const segs = mixed.length && typeof n.getStyledTextSegments === "function" ? n.getStyledTextSegments(mixed) : [];
+        for (const mk of mixed) mixedFields.push(mk);
+        let segs = [];
+        if (mixed.length && typeof n.getStyledTextSegments === "function") {
+          try {
+            segs = n.getStyledTextSegments(mixed);
+          } catch {
+            const safeKeys = mixed.filter((k) => k !== "paragraphSpacing" && k !== "paragraphIndent");
+            try {
+              segs = safeKeys.length ? n.getStyledTextSegments(safeKeys) : [];
+            } catch (e) {
+              recordUnsupported(n.id, "styledTextSegments", String((e && e.message) || e));
+            }
+          }
+        }
+        const SKIP_NON_MIXED_TEXT = new Set([
+          "fills", "textDecoration", "hyperlink", "listOptions", "indentationLevel",
+          "paragraphSpacing", "paragraphIndent", "openTypeFeatures", "textStyleId", "fillStyleId", "fontWeight",
+        ]);
         for (const [k, map] of Object.entries(RANGED)) {
-          if (k === "fills" && !mixed.includes(k)) continue;
+          if (SKIP_NON_MIXED_TEXT.has(k) && !mixed.includes(k)) continue;
           const v = mixed.includes(k) ? segs[0]?.[k] : n[k];
           if (v !== undefined && v !== null) {
             const mapped = map(v);
@@ -394,8 +553,13 @@ globalThis.__rtJob = async function (figma, options = {}) {
           d.styledTextSegments = segs.map((s) => {
             const o = { start: s.start, end: s.end };
             for (const k of mixed) {
+              if (s[k] === undefined || s[k] === null) continue;
               const mv = RANGED[k](s[k]);
               if (mv !== undefined) o[k] = mv;
+            }
+            for (const [sk, sv] of Object.entries(s)) {
+              if (sk === "start" || sk === "end" || sk === "characters" || sk in o || sv === undefined || sv === null) continue;
+              o[sk] = RANGED[sk] ? RANGED[sk](sv) : sv;
             }
             return o;
           });
@@ -467,7 +631,70 @@ globalThis.__rtJob = async function (figma, options = {}) {
           recordUnsupported(n.id, k, String((e && e.message) || e));
         }
       }
+      if (mixedFields.length) d.mixedFields = [...new Set(mixedFields)];
       return d;
+    };
+
+    const OVERRIDE_FIELD_MAP = {
+      fills: ["fillPaints", "mixedFields"],
+      strokes: ["strokePaints", "mixedFields"],
+      backgrounds: ["backgrounds"],
+      strokeWeight: ["strokeWeight", "borderStrokeWeightsIndependent", "borderTopWeight", "borderBottomWeight", "borderLeftWeight", "borderRightWeight"],
+      strokeTopWeight: ["borderStrokeWeightsIndependent", "borderTopWeight"],
+      stokeTopWeight: ["borderStrokeWeightsIndependent", "borderTopWeight"],
+      strokeBottomWeight: ["borderStrokeWeightsIndependent", "borderBottomWeight"],
+      strokeLeftWeight: ["borderStrokeWeightsIndependent", "borderLeftWeight"],
+      strokeRightWeight: ["borderStrokeWeightsIndependent", "borderRightWeight"],
+      strokeMiterLimit: ["strokeMiterAngle"],
+      cornerRadius: ["cornerRadius", "rectangleCornerRadiiIndependent", "rectangleTopLeftCornerRadius", "rectangleTopRightCornerRadius", "rectangleBottomLeftCornerRadius", "rectangleBottomRightCornerRadius"],
+      topLeftRadius: ["rectangleCornerRadiiIndependent", "rectangleTopLeftCornerRadius"],
+      topRightRadius: ["rectangleCornerRadiiIndependent", "rectangleTopRightCornerRadius"],
+      bottomLeftRadius: ["rectangleCornerRadiiIndependent", "rectangleBottomLeftCornerRadius"],
+      bottomRightRadius: ["rectangleCornerRadiiIndependent", "rectangleBottomRightCornerRadius"],
+      width: ["size"],
+      height: ["size"],
+      x: ["transform"],
+      y: ["transform"],
+      rotation: ["transform"],
+      relativeTransform: ["transform"],
+      constraints: ["horizontalConstraint", "verticalConstraint"],
+      clipsContent: ["frameMaskDisabled"],
+      isMask: ["mask", "maskType"],
+      characters: ["textData", "styledTextSegments"],
+      textData: ["textData", "styledTextSegments"],
+      styledTextSegments: ["styledTextSegments", "textData"],
+      openTypeFeatures: ["openTypeFeatures", "styledTextSegments"],
+      listOptions: ["listOptions", "styledTextSegments"],
+      indentationLevel: ["indentationLevel", "styledTextSegments"],
+      vectorPaths: ["fillGeometry"],
+      vectorNetwork: ["vectorNetwork", "fillGeometry"],
+      fillGeometry: ["fillGeometry"],
+      strokeGeometry: ["strokeGeometry"],
+      layoutMode: ["layoutMode", "stackMode"],
+      itemSpacing: ["itemSpacing", "stackSpacing"],
+      primaryAxisAlignItems: ["primaryAxisAlignItems", "stackPrimaryAlignItems"],
+      counterAxisAlignItems: ["counterAxisAlignItems", "stackCounterAlignItems"],
+      primaryAxisSizingMode: ["primaryAxisSizingMode", "stackPrimarySizing"],
+      counterAxisSizingMode: ["counterAxisSizingMode", "stackCounterSizing"],
+      paddingLeft: ["paddingLeft", "stackHorizontalPadding"],
+      paddingTop: ["paddingTop", "stackVerticalPadding"],
+      paddingRight: ["paddingRight", "stackPaddingRight"],
+      paddingBottom: ["paddingBottom", "stackPaddingBottom"],
+      fillStyleId: ["fillStyleId", "mixedFields"],
+      strokeStyleId: ["strokeStyleId", "mixedFields"],
+      effectStyleId: ["effectStyleId", "mixedFields"],
+      textStyleId: ["textStyleId", "mixedFields"],
+    };
+
+    const hasStructuralDiff = (view, inst) => {
+      if (!view || !inst) return false;
+      const vs = view.children ?? [];
+      const ns = inst.children ?? [];
+      if (vs.length !== ns.length) return true;
+      for (let i = 0; i < vs.length; i += 1) {
+        if (vs[i].type !== "INSTANCE" && hasStructuralDiff(vs[i], ns[i])) return true;
+      }
+      return false;
     };
 
     const birthIds = (view, inst) => {
@@ -480,47 +707,113 @@ globalThis.__rtJob = async function (figma, options = {}) {
       for (let i = 0; i < len; i += 1) {
         const v = vs[i];
         const born = ns[i].id.split(";").pop();
-        if (born !== v.id) v.overrideKey = guidOf(born);
+        if (!v.overrideKey && born !== v.id) v.overrideKey = guidOf(born);
         if (v.type !== "INSTANCE") birthIds(v, ns[i]);
       }
     };
 
     const needMaster = async (mc, inst) => {
-      if (masters.has(mc.id)) return;
-      total += sizeOf(mc);
-      const view = await toView(mc, true);
-      birthIds(view, inst);
-      masters.set(mc.id, view);
-      masterNodes.set(mc.id, mc);
-    };
-
-    const overridesOf = async (inst) => {
-      for (const { id, overriddenFields } of inst.overrides ?? []) {
-        if (overriddenFields.some((f) => f === "vectorNetwork" || f === "vectorPaths")) {
-          recordUnsupported(id, "overrides", "vector geometry override captured without full network diff");
+      if (!masters.has(mc.id)) {
+        total += sizeOf(mc);
+        const view = await toView(mc, true);
+        masters.set(mc.id, view);
+        masterNodes.set(mc.id, mc);
+      }
+      if (inst && !birthStamped.has(mc.id)) {
+        const view = masters.get(mc.id);
+        birthIds(view, inst);
+        if ((view.children ?? []).length === (inst.children ?? []).length) {
+          birthStamped.add(mc.id);
         }
       }
+    };
+
+    const overridesOf = async (inst, rootMc) => {
+      const hasApiOverrides = Array.isArray(inst.overrides);
+      const ovByNodeId = new Map();
+      for (const { id, overriddenFields } of inst.overrides ?? []) {
+        const fields = Array.isArray(overriddenFields) ? overriddenFields : [];
+        if (fields.some((f) => f === "vectorNetwork" || f === "vectorPaths")) {
+          recordUnsupported(id, "overrides", "vector geometry override captured without full network diff");
+        }
+        ovByNodeId.set(id, fields);
+      }
+
+      const masterView = rootMc ? masters.get(rootMc.id) : null;
+      const masterById = new Map();
+      const indexMaster = (v) => {
+        if (!v) return;
+        if (v.id) masterById.set(v.id, v);
+        if (v.overrideKey) masterById.set(`${v.overrideKey.sessionID}:${v.overrideKey.localID}`, v);
+        for (const c of v.children ?? []) indexMaster(c);
+      };
+      indexMaster(masterView);
+
       const out = [];
       for (const node of inst.findAll(() => true)) {
-        const { type, fillGeometry, booleanOperation, ...shown } = membersOf(node);
-        const entry = { guidPath: { guids: node.id.split(";").slice(1).map(guidOf) }, ...shown };
-        if (Array.isArray(fillGeometry) && fillGeometry.length > 0) entry.fillGeometry = fillGeometry;
+        let nestedMc = null;
         if (node.type === "INSTANCE") {
-          let mc = null;
-          try { mc = await node.getMainComponentAsync(); } catch (e) { recordUnsupported(node.id, "mainComponent", String((e && e.message) || e)); }
-          if (!mc) {
+          try { nestedMc = await node.getMainComponentAsync(); } catch (e) { recordUnsupported(node.id, "mainComponent", String((e && e.message) || e)); }
+          if (!nestedMc) {
             recordUnsupported(node.id, "mainComponent", "nested instance has no main component");
           } else {
-            await needMaster(mc, node);
-            entry.overriddenSymbolID = guidOf(mc.id);
+            await needMaster(nestedMc, node);
+            indexMaster(masters.get(nestedMc.id));
           }
         }
-        out.push(entry);
+
+        const sid = node.id.split(";").pop();
+        const masterChild = masterById.get(sid);
+        const apiFields = hasApiOverrides ? (ovByNodeId.get(node.id) ?? null) : null;
+        const swapped = Boolean(
+          node.type === "INSTANCE"
+          && nestedMc
+          && (
+            apiFields?.includes("mainComponent")
+            || apiFields?.includes("overriddenSymbolID")
+            || (masterChild?.componentId && masterChild.componentId !== nestedMc.id)
+          ),
+        );
+
+        const guidPath = { guids: node.id.split(";").slice(1).map(guidOf) };
+        if (hasApiOverrides) {
+          if (!apiFields?.length && !swapped) continue;
+          const shown = membersOf(node);
+          const entry = { guidPath };
+          for (const f of apiFields ?? []) {
+            if (f === "mainComponent" || f === "overriddenSymbolID") continue;
+            for (const wk of OVERRIDE_FIELD_MAP[f] ?? [f]) {
+              if (shown[wk] !== undefined) entry[wk] = shown[wk];
+            }
+          }
+          if (swapped) entry.overriddenSymbolID = guidOf(nestedMc.id);
+          if (Object.keys(entry).length > 1) out.push(entry);
+        } else {
+          const shown = membersOf(node);
+          const entry = { guidPath };
+          if (masterChild) {
+            for (const [k, v] of Object.entries(shown)) {
+              if (k === "fillGeometry" && (!Array.isArray(v) || !v.length)) continue;
+              if (JSON.stringify(v) !== JSON.stringify(masterChild[k])) entry[k] = v;
+            }
+          } else {
+            for (const [k, v] of Object.entries(shown)) {
+              if (k === "fillGeometry" && (!Array.isArray(v) || !v.length)) continue;
+              entry[k] = v;
+            }
+          }
+          if (swapped) entry.overriddenSymbolID = guidOf(nestedMc.id);
+          if (Object.keys(entry).length > 1) out.push(entry);
+        }
       }
       return out;
     };
 
     const toViewRaw = async (n, forMaster) => {
+      if (n.type === "COMPONENT" && masters.has(n.id)) {
+        if (!forMaster) emitted.add(n.id);
+        return masters.get(n.id);
+      }
       const d = { id: n.id, ...membersOf(n) };
       if (!forMaster) emitted.add(n.id);
       if (n.type === "COMPONENT") {
@@ -528,12 +821,19 @@ globalThis.__rtJob = async function (figma, options = {}) {
         if (n.parent?.type === "COMPONENT_SET") {
           setOf.set(n.id, { id: n.parent.id, name: n.parent.name, key: n.parent.key });
         }
+        masters.set(n.id, d);
         masterNodes.set(n.id, n);
       }
       if (n.type === "COMPONENT_SET" && n.key) {
         d.componentKey = n.key;
       }
       if (n.type === "INSTANCE") {
+        if (Array.isArray(n.overrides) && n.overrides.length > 0) {
+          d.overrides = n.overrides.map(({ id, overriddenFields }) => ({
+            id,
+            overriddenFields: [...(overriddenFields ?? [])],
+          }));
+        }
         let mc = null;
         try { mc = await n.getMainComponentAsync(); } catch (e) { recordUnsupported(n.id, "mainComponent", String((e && e.message) || e)); }
         if (!mc) {
@@ -547,9 +847,18 @@ globalThis.__rtJob = async function (figma, options = {}) {
         }
         d.componentId = mc.id;
         await needMaster(mc, n);
-        const ov = await overridesOf(n);
-        if (ov.length) d.symbolData = { symbolOverrides: ov };
-        await queueInstanceRasters(n, mc);
+        const ov = await overridesOf(n, mc);
+        const symbolData = {};
+        if (ov.length) symbolData.symbolOverrides = ov;
+        if (typeof d.uniformScaleFactor === "number") symbolData.uniformScaleFactor = d.uniformScaleFactor;
+        if (Object.keys(symbolData).length) d.symbolData = symbolData;
+        if (hasStructuralDiff(masters.get(mc.id), n) && Array.isArray(n.children) && n.children.length) {
+          total += n.children.reduce((a, c) => a + sizeOf(c), 0);
+          d.children = [];
+          for (const c of n.children) d.children.push(await toView(c, forMaster));
+        } else {
+          await queueInstanceRasters(n, mc);
+        }
         return d;
       }
       queueRaster(n);
@@ -570,10 +879,11 @@ globalThis.__rtJob = async function (figma, options = {}) {
     const exportedFlat = [];
     const children = [];
     for (const input of inputs) {
+      const prunedRoots = pruneOverlappingRoots(input.roots);
       const view = [];
-      for (const r of input.roots) view.push(await toView(r, false));
+      for (const r of prunedRoots) view.push(await toView(r, false));
       children.push({ id: input.id, type: "CANVAS", name: input.name, children: view });
-      exportedFlat.push(...input.roots);
+      exportedFlat.push(...prunedRoots);
     }
 
     const imageTotal = Object.keys(images).length;
@@ -599,7 +909,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
         continue;
       }
       images[h] = `images/${h}${extOf(bytes)}`;
-      emitImage(imageFiles, images[h], figma.base64Encode(bytes));
+      emitUniqueImage(images[h], figma.base64Encode(bytes));
       done += 1;
       progress();
     }
@@ -621,7 +931,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
         continue;
       }
       const p = `rasters/${key.replace(/[:;]/g, "-")}.png`;
-      emitImage(imageFiles, p, figma.base64Encode(bytes));
+      emitUniqueImage(p, figma.base64Encode(bytes));
       rasters[key] = p;
       done += 1;
       progress();
@@ -629,10 +939,13 @@ globalThis.__rtJob = async function (figma, options = {}) {
 
     const previews = {};
     if (wantPreviews) {
-      total += [...masterNodes.keys()].filter((id) => !exportedFlat.includes(masterNodes.get(id))).length + exportedFlat.length;
+      const exportedRootIds = new Set(exportedFlat.map((r) => r.id));
+      const previewedIds = new Set();
+      total += [...masterNodes.keys()].filter((id) => !exportedRootIds.has(id)).length + exportedFlat.length;
       progress();
       for (const [id, mc] of masterNodes) {
-        if (exportedFlat.includes(mc)) continue;
+        if (exportedRootIds.has(id) || previewedIds.has(id)) continue;
+        previewedIds.add(id);
         let bytes;
         try {
           bytes = await mc.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: Math.max(1, Math.min(480, Math.round(mc.width))) } });
@@ -643,13 +956,14 @@ globalThis.__rtJob = async function (figma, options = {}) {
           continue;
         }
         const path = `previews/${id.replace(/[:;]/g, "-")}.png`;
-        emitImage(imageFiles, path, figma.base64Encode(bytes));
+        emitUniqueImage(path, figma.base64Encode(bytes));
         previews[id] = path;
         done += 1;
         progress();
       }
       for (const r of exportedFlat) {
-        if (typeof r.exportAsync !== "function") continue;
+        if (previewedIds.has(r.id) || typeof r.exportAsync !== "function") continue;
+        previewedIds.add(r.id);
         let bytes;
         try {
           bytes = await r.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: Math.max(1, Math.min(1920, Math.round(r.width))) } });
@@ -660,7 +974,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
           continue;
         }
         const path = `previews/${r.id.replace(/[:;]/g, "-")}.png`;
-        emitImage(imageFiles, path, figma.base64Encode(bytes));
+        emitUniqueImage(path, figma.base64Encode(bytes));
         previews[r.id] = path;
         done += 1;
         progress();

@@ -1,4 +1,5 @@
-import { inflateRawSync, zstdDecompressSync } from "node:zlib";
+import * as zlib from "node:zlib";
+import { execFileSync } from "node:child_process";
 import { parseFig, extractFigZipEntry } from "figma-format/fig";
 import { decodeKiwiSchema, decodeKiwiMessage } from "figma-format/kiwi";
 
@@ -13,12 +14,31 @@ export function nodeId(node) {
   return `${node.guid.sessionID}:${node.guid.localID}`;
 }
 
+function decompressZstdFallback(bytes, label) {
+  const candidates = process.platform === "win32"
+    ? ["zstd", "C:\\msys64\\usr\\bin\\zstd.exe", "C:\\msys64\\ucrt64\\bin\\zstd.exe"]
+    : ["zstd"];
+  for (const bin of candidates) {
+    try {
+      const out = execFileSync(bin, ["-dc"], { input: Buffer.from(bytes), stdio: ["pipe", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
+      return new Uint8Array(out.buffer, out.byteOffset, out.byteLength);
+    } catch (err) {
+      if (err?.code === "ENOENT") continue;
+      throw new Error(`${label} zstd decompression failed via ${bin}: ${err.message}`);
+    }
+  }
+  throw new Error(`${label} uses zstd compression which requires Node >=22.15.0 or zstd CLI (current: ${process.version})`);
+}
+
 function decompressChunk(bytes, label) {
   if (bytes.length >= 4 && bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd) {
-    return new Uint8Array(zstdDecompressSync(bytes));
+    if (typeof zlib.zstdDecompressSync === "function") {
+      return new Uint8Array(zlib.zstdDecompressSync(bytes));
+    }
+    return decompressZstdFallback(bytes, label);
   }
   try {
-    return new Uint8Array(inflateRawSync(bytes));
+    return new Uint8Array(zlib.inflateRawSync(bytes));
   } catch (err) {
     throw new Error(`${label} decompression failed: ${err.message}`);
   }

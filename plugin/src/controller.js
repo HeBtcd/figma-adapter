@@ -78,7 +78,7 @@ figma.ui.onmessage = async (msg) => {
   if (msg.nodeIds && msg.nodeIds.length) {
     const alive = [];
     const vanished = [];
-    for (const id of msg.nodeIds) {
+    for (const id of new Set(msg.nodeIds)) {
       try {
         if (await figma.getNodeByIdAsync(id)) alive.push(id);
         else vanished.push(id);

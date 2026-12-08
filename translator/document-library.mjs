@@ -92,6 +92,33 @@ const NODE_FIELD_REF_MAP = {
   VISIBLE: "visible",
   OVERRIDDEN_SYMBOL_ID: "mainComponent",
   MAIN_COMPONENT: "mainComponent",
+  INHERIT_FILL_STYLE_ID: "inheritFillStyleID",
+  SLOT_CONTENT_ID: "slotContentId",
+};
+
+const WIRE_FIELD_ENUM_FALLBACK = {
+  TEXT_DATA: "textData",
+  CHARACTERS: "textData",
+  VISIBLE: "visible",
+  OVERRIDDEN_SYMBOL_ID: "overriddenSymbolID",
+  MAIN_COMPONENT: "overriddenSymbolID",
+  INHERIT_FILL_STYLE_ID: "styleIdForFill",
+  SLOT_CONTENT_ID: "slotContentId",
+};
+
+export const buildFieldOfEnum = (schemaOrProvider) => {
+  let byNorm = null;
+  const norm = (x) => String(x ?? "").replace(/_/g, "").toLowerCase();
+  return (value) => {
+    if (value === undefined || value === null || value === "") return undefined;
+    if (!byNorm) {
+      byNorm = new Map();
+      const schema = typeof schemaOrProvider === "function" ? schemaOrProvider() : schemaOrProvider;
+      const node = schema?.definitions?.find((d) => d.name === "NodeChange");
+      for (const f of node?.fields ?? []) byNorm.set(norm(f.name), f.name);
+    }
+    return byNorm.get(norm(value)) ?? WIRE_FIELD_ENUM_FALLBACK[value];
+  };
 };
 
 const propKeyForDef = (def) => {
@@ -100,12 +127,45 @@ const propKeyForDef = (def) => {
   return `${name}#${guidStr(def.id)}`;
 };
 
-const propValueFromKiwi = (val) => {
-  if (!val || typeof val !== "object") return undefined;
+export const propValueFromKiwi = (val) => {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val !== "object") return val;
   if (val.boolValue !== undefined) return val.boolValue;
-  if (val.textValue !== undefined) return typeof val.textValue === "string" ? val.textValue : val.textValue?.characters;
+  if (val.textValue !== undefined) {
+    return typeof val.textValue === "string"
+      ? val.textValue
+      : val.textValue?.characters !== undefined
+        ? val.textValue.characters
+        : val.textValue;
+  }
   if (val.guidValue !== undefined) return guidStr(val.guidValue);
   if (val.floatValue !== undefined) return val.floatValue;
+  if (val.colorValue !== undefined) {
+    const c = val.colorValue;
+    return c && typeof c === "object" && "r" in c
+      ? { r: c.r, g: c.g, b: c.b, a: c.a ?? 1 }
+      : c;
+  }
+  if (val.imageValue !== undefined) {
+    const img = val.imageValue;
+    if (img && typeof img === "object") {
+      const h = normHash(img.hash ?? img.image?.hash);
+      return h ? { ...img, hash: h } : { ...img };
+    }
+    return img;
+  }
+  if (val.slotValue !== undefined) {
+    const s = val.slotValue;
+    if (s && typeof s === "object") {
+      if (s.guid !== undefined || (s.sessionID !== undefined && s.localID !== undefined)) return guidStr(s);
+      if (s.guidValue !== undefined) return guidStr(s.guidValue);
+    }
+    return s;
+  }
+  if (val.aliasValue !== undefined) return val.aliasValue;
+  if (val.variableValue !== undefined) return val.variableValue;
+  const definedEntries = Object.entries(val).filter(([, v]) => v !== undefined);
+  if (definedEntries.length > 0) return Object.fromEntries(definedEntries);
   return undefined;
 };
 
@@ -129,8 +189,11 @@ export const decComponentPropRefs = (refs, defKeyById = null, fieldOfEnum = null
   for (const r of refs) {
     if (!r || r.isDeleted || !r.defID) continue;
     const rawField = r.componentPropNodeField ?? r.nodeField;
-    const mapped = NODE_FIELD_REF_MAP[rawField] ?? (typeof fieldOfEnum === "function" ? fieldOfEnum(rawField) : null);
-    if (!mapped) continue;
+    if (rawField === undefined || rawField === null || rawField === "") continue;
+    const mapped =
+      NODE_FIELD_REF_MAP[rawField]
+      ?? (typeof fieldOfEnum === "function" ? fieldOfEnum(rawField) : null)
+      ?? String(rawField);
     const id = guidStr(r.defID);
     out[mapped] = defKeyById?.get(id) ?? id;
   }
@@ -171,13 +234,20 @@ export const styledSegmentsFromTextData = (textData) => {
     const raw = byStyleId.get(sid);
     if (sid && raw) {
       const seg = { start: i, end: j };
-      if (raw.fontName) seg.fontName = raw.fontName;
-      if (typeof raw.fontSize === "number") seg.fontSize = raw.fontSize;
-      if (raw.lineHeight) seg.lineHeight = decNumberUnits(raw.lineHeight);
-      if (raw.letterSpacing) seg.letterSpacing = decNumberUnits(raw.letterSpacing);
-      if (raw.textCase) seg.textCase = raw.textCase;
-      if (raw.textDecoration) seg.textDecoration = raw.textDecoration;
-      if (Array.isArray(raw.fillPaints)) seg.fills = raw.fillPaints.map(decPaint);
+      for (const [k, v] of Object.entries(raw)) {
+        if (k === "styleID" || v === undefined) continue;
+        if (k === "lineHeight" || k === "letterSpacing") {
+          seg[k] = decNumberUnits(v);
+        } else if (k === "fillPaints" && Array.isArray(v)) {
+          seg.fills = v.map(decPaint);
+        } else if (k === "strokePaints" && Array.isArray(v)) {
+          seg.strokePaints = v.map(decPaint);
+        } else if (k === "effects" && Array.isArray(v)) {
+          seg.effects = decEffects(v);
+        } else {
+          seg[k] = v;
+        }
+      }
       segs.push(seg);
     }
     i = j;
@@ -211,6 +281,41 @@ export function canonicalizeNode(design, uncovered = null, ctx = {}) {
   move("stackWrap", "layoutWrap");
   move("stackCounterSpacing", "counterAxisSpacing");
   move("scrollDirection", "overflowDirection");
+
+  // Bidirectional AutoLayout sync: preserve BOTH Kiwi stack* and canonical layout* fields
+  const syncPair = (kiwiKey, canonKey) => {
+    if (design[kiwiKey] !== undefined && design[canonKey] === undefined) {
+      design[canonKey] = design[kiwiKey];
+    } else if (design[canonKey] !== undefined && design[kiwiKey] === undefined) {
+      design[kiwiKey] = design[canonKey];
+    }
+  };
+  if (design.stackMode !== undefined && design.layoutMode === undefined) {
+    design.layoutMode = design.stackMode;
+  } else if (design.layoutMode !== undefined && design.layoutMode !== "NONE" && design.stackMode === undefined) {
+    design.stackMode = design.layoutMode;
+  }
+  syncPair("stackSpacing", "itemSpacing");
+  syncPair("stackPrimaryAlignItems", "primaryAxisAlignItems");
+  syncPair("stackCounterAlignItems", "counterAxisAlignItems");
+  syncPair("stackHorizontalPadding", "paddingLeft");
+  syncPair("stackVerticalPadding", "paddingTop");
+  syncPair("stackPaddingRight", "paddingRight");
+  syncPair("stackPaddingBottom", "paddingBottom");
+  const sizingToCanon = (v) =>
+    v === "FIXED" ? "FIXED" : (v === "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE" || v === "RESIZE_TO_FIT") ? "AUTO" : v;
+  const sizingToKiwi = (v) =>
+    v === "FIXED" ? "FIXED" : v === "AUTO" ? "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE" : v;
+  if (design.stackPrimarySizing !== undefined && design.primaryAxisSizingMode === undefined) {
+    design.primaryAxisSizingMode = sizingToCanon(design.stackPrimarySizing);
+  } else if (design.primaryAxisSizingMode !== undefined && design.stackPrimarySizing === undefined) {
+    design.stackPrimarySizing = sizingToKiwi(design.primaryAxisSizingMode);
+  }
+  if (design.stackCounterSizing !== undefined && design.counterAxisSizingMode === undefined) {
+    design.counterAxisSizingMode = sizingToCanon(design.stackCounterSizing);
+  } else if (design.counterAxisSizingMode !== undefined && design.stackCounterSizing === undefined) {
+    design.stackCounterSizing = sizingToKiwi(design.counterAxisSizingMode);
+  }
   if (design.type === "STAR" || design.type === "REGULAR_POLYGON") move("count", "pointCount");
   if (design.type === "STAR") move("starInnerScale", "innerRadius");
 

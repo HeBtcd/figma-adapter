@@ -177,9 +177,10 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
   };
 
   const applyStackLayout = (container, spec, childNodes, childSpecs) => {
-    if (!spec.stackMode || !('layoutMode' in container)) return;
+    const mode = spec.stackMode ?? (spec.layoutMode && spec.layoutMode !== 'NONE' ? spec.layoutMode : null);
+    if (!mode || mode === 'NONE' || !('layoutMode' in container)) return;
     try {
-      container.layoutMode = spec.stackMode;
+      container.layoutMode = mode;
       const toSizing = (s) => (s === 'FIXED' ? 'FIXED' : 'AUTO');
       if (spec.stackPrimarySizing) container.primaryAxisSizingMode = toSizing(spec.stackPrimarySizing);
       if (spec.stackCounterSizing) container.counterAxisSizingMode = toSizing(spec.stackCounterSizing);
@@ -593,7 +594,7 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       }
       setNode.name = spec.name || 'ComponentSet';
       applyPaintsAndGeometry(setNode, spec, ctx);
-      if (spec.stackMode) {
+      if (spec.stackMode && spec.stackMode !== 'NONE') {
         applyStackLayout(setNode, spec, childComps, childSpecs);
       } else {
         applyTransformAndSize(setNode, spec, parentHasAutoLayout, false, false);
@@ -630,14 +631,14 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       for (const childSpec of childSpecs) {
         childNodes.push(await buildNode(childSpec, comp, ctx, false));
       }
-      if (spec.stackMode) {
+      if (spec.stackMode && spec.stackMode !== 'NONE') {
         applyStackLayout(comp, spec, childNodes, childSpecs);
       }
       if (spec.size) {
-        if (spec.stackMode && spec.stackPrimarySizing) {
+        if (spec.stackMode && spec.stackMode !== 'NONE' && spec.stackPrimarySizing) {
           tryApply('primaryAxisSizingMode', spec, () => { comp.primaryAxisSizingMode = spec.stackPrimarySizing === 'FIXED' ? 'FIXED' : 'AUTO'; });
         }
-        if (spec.stackMode && spec.stackCounterSizing) {
+        if (spec.stackMode && spec.stackMode !== 'NONE' && spec.stackCounterSizing) {
           tryApply('counterAxisSizingMode', spec, () => { comp.counterAxisSizingMode = spec.stackCounterSizing === 'FIXED' ? 'FIXED' : 'AUTO'; });
         }
         resizeNode(comp, spec.size.x, spec.size.y);
@@ -913,10 +914,10 @@ globalThis.__figmaCodecBuild = function createDesignNodeBuilder(figma, options =
       for (const childSpec of spec.children) {
         builtKids.push(await buildNode(childSpec, node, ctx, false));
       }
-      if (spec.stackMode) {
+      if (spec.stackMode && spec.stackMode !== 'NONE') {
         applyStackLayout(node, spec, builtKids, spec.children);
       }
-    } else if (spec.stackMode) {
+    } else if (spec.stackMode && spec.stackMode !== 'NONE') {
       applyStackLayout(node, spec, [], []);
     }
     return node;

@@ -10,6 +10,13 @@ import { encodeKiwiSchema, encodeKiwiMessage } from "figma-format/kiwi";
 import { decodeSchemaChunk, geometryBlobToSVGPath, parseFigWithFormat } from "./fig-codec.mjs";
 import { fig2design } from "./fig2design.mjs";
 import { resolveDesign } from "./resolve.mjs";
+import {
+  propValueFromKiwi,
+  decComponentPropRefs,
+  styledSegmentsFromTextData,
+  canonicalizeNode,
+  buildFieldOfEnum,
+} from "./document-library.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, "..");
@@ -401,4 +408,309 @@ test("translator CLIs reject missing inputs with nonzero exit", () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("document-library lossless decoders: propValueFromKiwi, decComponentPropRefs, styledSegmentsFromTextData, and canonical AutoLayout sync", () => {
+  // 1. propValueFromKiwi decodes COLOR, IMAGE, SLOT, and unknown passthrough
+  assert.deepEqual(propValueFromKiwi({ colorValue: { r: 0.2, g: 0.4, b: 0.6 } }), { r: 0.2, g: 0.4, b: 0.6, a: 1 });
+  assert.deepEqual(
+    propValueFromKiwi({ imageValue: { hash: Uint8Array.from([0xde, 0xad]), scaleMode: "FIT" } }),
+    { hash: "dead", scaleMode: "FIT" },
+  );
+  assert.equal(propValueFromKiwi({ slotValue: { sessionID: 5, localID: 7 } }), "5:7");
+  assert.deepEqual(propValueFromKiwi({ futureWidgetValue: { code: 42 } }), { futureWidgetValue: { code: 42 } });
+
+  // 2. decComponentPropRefs handles INHERIT_FILL_STYLE_ID, SLOT_CONTENT_ID, fieldOfEnum, and unknown enum passthrough
+  const mockSchema = { definitions: [{ name: "NodeChange", fields: [{ name: "customPropField" }] }] };
+  const fieldOfEnum = buildFieldOfEnum(mockSchema);
+  const refs = decComponentPropRefs([
+    { componentPropNodeField: "INHERIT_FILL_STYLE_ID", defID: { sessionID: 9, localID: 1 } },
+    { componentPropNodeField: "SLOT_CONTENT_ID", defID: { sessionID: 9, localID: 2 } },
+    { componentPropNodeField: "CUSTOM_PROP_FIELD", defID: { sessionID: 9, localID: 3 } },
+    { componentPropNodeField: "BRAND_NEW_ENUM", defID: { sessionID: 9, localID: 4 } },
+  ], new Map([["9:1", "Fill#9:1"]]), fieldOfEnum);
+  assert.equal(refs.inheritFillStyleID, "Fill#9:1");
+  assert.equal(refs.slotContentId, "9:2");
+  assert.equal(refs.customPropField, "9:3");
+  assert.equal(refs.BRAND_NEW_ENUM, "9:4");
+
+  // 3. styledSegmentsFromTextData preserves all override keys (not just 7)
+  const segs = styledSegmentsFromTextData({
+    characters: "Hello",
+    characterStyleIDs: [1, 1, 1, 1, 1],
+    styleOverrideTable: [{
+      styleID: 1,
+      fontSize: 16,
+      hyperlink: { type: "URL", value: "https://figma.com" },
+      listOptions: { type: "UNORDERED" },
+      indentationLevel: 1,
+      fontVariations: [{ axisTag: 1, value: 700 }],
+      openTypeFeatures: { SMCP: true },
+      paragraphSpacing: 10,
+      strokePaints: [{ type: "SOLID", color: { r: 0, g: 0, b: 0, a: 1 } }],
+      effects: [{ type: "FOREGROUND_BLUR", radius: 2, visible: true }],
+    }],
+  });
+  assert.equal(segs.length, 1);
+  assert.deepEqual(segs[0].hyperlink, { type: "URL", value: "https://figma.com" });
+  assert.deepEqual(segs[0].listOptions, { type: "UNORDERED" });
+  assert.equal(segs[0].indentationLevel, 1);
+  assert.deepEqual(segs[0].fontVariations, [{ axisTag: 1, value: 700 }]);
+  assert.deepEqual(segs[0].openTypeFeatures, { SMCP: true });
+  assert.equal(segs[0].paragraphSpacing, 10);
+  assert.equal(segs[0].strokePaints[0].type, "SOLID");
+  assert.equal(segs[0].effects[0].type, "LAYER_BLUR");
+
+  // 4. canonicalizeNode maps Kiwi stack* <-> canonical layout* while preserving BOTH
+  const kiwiFrame = canonicalizeNode({
+    id: "1:1",
+    type: "FRAME",
+    stackMode: "VERTICAL",
+    stackSpacing: 16,
+    stackHorizontalPadding: 12,
+    stackVerticalPadding: 8,
+    stackPaddingRight: 14,
+    stackPaddingBottom: 10,
+    stackPrimaryAlignItems: "SPACE_BETWEEN",
+    stackCounterAlignItems: "CENTER",
+    stackPrimarySizing: "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE",
+    stackCounterSizing: "FIXED",
+  });
+  assert.equal(kiwiFrame.layoutMode, "VERTICAL");
+  assert.equal(kiwiFrame.stackMode, "VERTICAL");
+  assert.equal(kiwiFrame.itemSpacing, 16);
+  assert.equal(kiwiFrame.stackSpacing, 16);
+  assert.equal(kiwiFrame.paddingLeft, 12);
+  assert.equal(kiwiFrame.paddingTop, 8);
+  assert.equal(kiwiFrame.paddingRight, 14);
+  assert.equal(kiwiFrame.paddingBottom, 10);
+  assert.equal(kiwiFrame.primaryAxisAlignItems, "SPACE_BETWEEN");
+  assert.equal(kiwiFrame.counterAxisAlignItems, "CENTER");
+  assert.equal(kiwiFrame.primaryAxisSizingMode, "AUTO");
+  assert.equal(kiwiFrame.counterAxisSizingMode, "FIXED");
+});
+
+test("resolveDesign exposes lossless provenance (ovByAddr, componentPropAssignments + propsAreBubbled, derivedOf, swappedTo with wasComp, superseded with fields, uniformScaleFactor, styles, structuralDiffs)", () => {
+  const ident = { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 };
+  const g = (s, l) => ({ sessionID: s, localID: l });
+  const designDoc = {
+    name: "ProvenanceTest",
+    document: {
+      id: "0:0",
+      type: "DOCUMENT",
+      children: [
+        {
+          id: "0:2",
+          type: "CANVAS",
+          name: "Internal Only Canvas",
+          internalOnly: true,
+          children: [
+            {
+              id: "2:1",
+              type: "TEXT",
+              name: "HeadingStyle",
+              styleType: "TEXT",
+              key: "style-heading",
+              fontSize: 20,
+              textDecorationSkipInk: false,
+              textAlignHorizontal: "CENTER",
+            },
+            {
+              id: "10:1",
+              type: "SYMBOL",
+              name: "InnerA",
+              size: { x: 40, y: 20 },
+              transform: ident,
+              componentPropDefs: [
+                { id: g(9, 10), name: "InnerLabel", type: "TEXT", initialValue: { textValue: { characters: "DefaultInner" } } },
+              ],
+              children: [
+                {
+                  id: "10:2",
+                  type: "TEXT",
+                  name: "InnerText",
+                  size: { x: 40, y: 20 },
+                  transform: ident,
+                  textData: { characters: "DefaultInner" },
+                  fontSize: 12,
+                  componentPropRefs: [{ componentPropNodeField: "TEXT_DATA", defID: g(9, 10) }],
+                },
+              ],
+            },
+            {
+              id: "10:3",
+              type: "SYMBOL",
+              name: "InnerB",
+              size: { x: 60, y: 24 },
+              transform: ident,
+              children: [
+                {
+                  id: "10:4",
+                  type: "RECTANGLE",
+                  name: "InnerBBox",
+                  size: { x: 60, y: 24 },
+                  transform: ident,
+                },
+              ],
+            },
+            {
+              id: "20:1",
+              type: "SYMBOL",
+              name: "OuterMaster",
+              size: { x: 200, y: 100 },
+              transform: ident,
+              children: [
+                {
+                  id: "20:2",
+                  type: "INSTANCE",
+                  name: "BubbledChild",
+                  componentId: "10:1",
+                  propsAreBubbled: true,
+                  size: { x: 40, y: 20 },
+                  transform: ident,
+                },
+                {
+                  id: "20:3",
+                  type: "INSTANCE",
+                  name: "NonBubbledChild",
+                  componentId: "10:1",
+                  propsAreBubbled: false,
+                  size: { x: 40, y: 20 },
+                  transform: ident,
+                },
+                {
+                  id: "20:4",
+                  type: "INSTANCE",
+                  name: "SwappableChild",
+                  componentId: "10:1",
+                  size: { x: 40, y: 20 },
+                  transform: ident,
+                },
+                {
+                  id: "20:5",
+                  type: "TEXT",
+                  name: "StyledTitle",
+                  size: { x: 100, y: 24 },
+                  transform: ident,
+                  textData: { characters: "Title" },
+                  styleIdForText: { guid: g(2, 1) },
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: "0:1",
+          type: "CANVAS",
+          name: "Page 1",
+          children: [
+            {
+              id: "1:1",
+              type: "INSTANCE",
+              name: "OuterInst",
+              componentId: "20:1",
+              size: { x: 400, y: 200 },
+              transform: ident,
+              overrides: [
+                { id: "I1:1;20:5", overriddenFields: ["opacity"] },
+              ],
+              symbolData: {
+                symbolID: g(20, 1),
+                uniformScaleFactor: 2,
+                symbolOverrides: [
+                  { guidPath: { guids: [g(20, 5)] }, opacity: 0.5 },
+                  { guidPath: { guids: [g(20, 4)] }, overriddenSymbolID: g(10, 3) },
+                  { guidPath: { guids: [g(20, 4), g(10, 2)] }, textData: { characters: "OldBeforeSwap" }, opacity: 0.7 },
+                ],
+              },
+              componentPropAssignments: [
+                { defID: g(9, 10), value: { textValue: { characters: "BubbledValue" } } },
+              ],
+              derivedSymbolData: [
+                { guidPath: { guids: [g(20, 5)] }, size: { x: 180, y: 30 } },
+              ],
+              children: [
+                { id: "1:999", type: "FRAME", name: "ExtraSlotContent", size: { x: 30, y: 30 }, transform: ident },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    images: {},
+  };
+
+  const resolved = resolveDesign(designDoc);
+  assert.equal(resolved._resolve.version, 2);
+  const prov = resolved._resolve.provenance;
+
+  const page = resolved.document.children.find((c) => c.id === "0:1");
+  const outer = page.children.find((c) => c.id === "1:1");
+
+  // 1. propsAreBubbled propagates into BubbledChild (20:2) ONLY, NOT NonBubbledChild (20:3)
+  const bubbledText = outer.children.find((c) => c.id === "I1:1;20:2").children[0];
+  assert.equal(bubbledText.id, "I1:1;I20:2;10:2");
+  assert.equal(bubbledText.textData.characters, "BubbledValue");
+  assert.ok(prov.componentPropAssignments["I1:1;I20:2;10:2"]);
+  assert.equal(prov.componentPropAssignments["I1:1;I20:2;10:2"].assignments[0].bubbled, true);
+  assert.equal(prov.componentPropAssignments["I1:1;I20:2;10:2"].assignments[0].value, "BubbledValue");
+  assert.equal(prov.ovByAddr["I1:1;I20:2;10:2"], undefined, "componentPropAssignments kept distinct from ovByAddr");
+
+  const nonBubbledText = outer.children.find((c) => c.id === "I1:1;20:3").children[0];
+  assert.equal(nonBubbledText.textData.characters, "DefaultInner");
+  assert.equal(prov.componentPropAssignments["I1:1;I20:3;10:2"], undefined);
+
+  // 2. ovByAddr tracks manual override + raw overriddenFields, separate from derivedOf
+  const titleNode = outer.children.find((c) => c.id === "I1:1;20:5");
+  assert.equal(titleNode.opacity, 0.5);
+  assert.deepEqual(prov.ovByAddr["I1:1;20:5"].fields, ["opacity"]);
+  assert.equal(prov.ovByAddr["I1:1;20:5"].values.opacity, 0.5);
+  assert.deepEqual(prov.ovByAddr["I1:1;20:5"].sources[0].overriddenFields, ["opacity"]);
+
+  // 3. derivedOf tracked separately from ovByAddr
+  assert.deepEqual(titleNode.size, { x: 180, y: 30 });
+  assert.deepEqual(prov.derivedOf["I1:1;20:5"].fields, ["size"]);
+  assert.deepEqual(prov.derivedOf["I1:1;20:5"].values.size, { x: 180, y: 30 });
+  assert.equal(prov.derivedOf["I1:1;20:5"].instanceId, "1:1");
+
+  // 4. swappedTo preserves wasComp -> toComp
+  assert.deepEqual(prov.swappedTo["I1:1;20:4"], {
+    wasComp: "10:1",
+    toComp: "10:3",
+    byInstanceId: "1:1",
+    via: "symbolOverride",
+  });
+
+  // 5. superseded preserves old override field values AND swappedFrom/swappedTo, and is excluded from materialized ovByAddr
+  assert.equal(resolved._resolve.superseded.length, 1);
+  const sup = resolved._resolve.superseded[0];
+  assert.equal(sup.addr, "I1:1;I20:4;10:2");
+  assert.deepEqual(sup.fields, { textData: { characters: "OldBeforeSwap" }, opacity: 0.7 });
+  assert.equal(sup.swappedFrom, "10:1");
+  assert.equal(sup.swappedTo, "10:3");
+  assert.equal(prov.ovByAddr["I1:1;I20:4;10:2"], undefined, "superseded unmaterialized addr not duplicated in ovByAddr");
+
+  // 6. uniformScaleFactor provenance
+  assert.equal(prov.uniformScaleFactor["1:1"].scale, 2);
+  assert.equal(prov.uniformScaleFactor["1:1"].ownScale, 2);
+  assert.equal(prov.uniformScaleFactor["I1:1;I20:2;10:2"].scale, 2);
+  assert.ok(prov.uniformScaleFactor["I1:1;I20:2;10:2"].scaledFields.includes("fontSize"));
+  assert.equal(bubbledText.fontSize, 24);
+
+  // 7. styles provenance + textDecorationSkipInk/textAlignHorizontal
+  assert.equal(titleNode.fontSize, 20);
+  assert.equal(titleNode.textDecorationSkipInk, false);
+  assert.equal(titleNode.textAlignHorizontal, "CENTER");
+  assert.equal(prov.styles["I1:1;20:5"][0].styleId, "2:1");
+  assert.equal(prov.styles["I1:1;20:5"][0].styleKey, "style-heading");
+  assert.ok(prov.styles["I1:1;20:5"][0].copiedFields.includes("fontSize"));
+  assert.ok(prov.styles["I1:1;20:5"][0].copiedFields.includes("textDecorationSkipInk"));
+
+  // 8. structuralDiffs preserves extra/Slot child
+  assert.ok(outer.children.some((c) => c.id === "1:999"));
+  assert.deepEqual(prov.structuralDiffs["1:1"], {
+    instanceId: "1:1",
+    masterId: "20:1",
+    extraChildIds: ["1:999"],
+  });
 });

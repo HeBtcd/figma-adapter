@@ -8,12 +8,14 @@ import {
   guidStr,
   mul,
   bboxOf,
+  buildFieldOfEnum,
   makeDecode,
   makeResolvedGeo,
   normHash,
   canonicalizeNode,
   decComponentPropDefs,
   decMiterAngle,
+  propValueFromKiwi,
 } from "./document-library.mjs";
 import NAME_RULES_JSON from "./name.json" with { type: "json" };
 import RESCALE_JSON from "./rescale.json" with { type: "json" };
@@ -25,20 +27,9 @@ export function resolveDesign(designInput) {
   const FIG = design._fig ?? {};
   const UNCOV = FIG.uncovered ?? {};
 
-  const fieldOfEnum = (() => {
-    let byNorm = null;
-    const norm = (x) => String(x ?? "").replace(/_/g, "").toLowerCase();
-    return (value) => {
-      if (!byNorm) {
-        byNorm = new Map();
-        if (FIG.schemaChunk) {
-          const node = decodeSchemaChunk(Buffer.from(FIG.schemaChunk, "base64")).definitions.find((d) => d.name === "NodeChange");
-          for (const f of node?.fields ?? []) byNorm.set(norm(f.name), f.name);
-        }
-      }
-      return byNorm.get(norm(value));
-    };
-  })();
+  const fieldOfEnum = buildFieldOfEnum(() =>
+    FIG.schemaChunk ? decodeSchemaChunk(Buffer.from(FIG.schemaChunk, "base64")) : null,
+  );
 
   const blobBytes = (FIG.blobs ?? []).map((s) => new Uint8Array(Buffer.from(s, "base64")));
   const pseudoDoc = { nodes: [], message: { blobs: blobBytes.map((bytes) => ({ bytes })) } };
@@ -86,15 +77,25 @@ export function resolveDesign(designInput) {
   };
   const holds = (container, when) => !when || Object.entries(when).every(([q, v]) => container[q.split(".").pop()] === v);
   const rescaleOf = (inst, parentScale = 1) => {
-    const recorded = inst.symbolData?.uniformScaleFactor;
+    const recorded = inst.symbolData?.uniformScaleFactor ?? inst.uniformScaleFactor;
     return typeof recorded === "number" && recorded > 0 ? parentScale * recorded : parentScale;
   };
   const rescaled = (n, k) => {
     const out = structuredClone({ ...n, children: undefined });
-    for (const l of LENGTHS) for (const [c, key] of at(out, l.steps)) if (holds(c, l.when)) c[key] *= k;
+    const scaledFields = [];
+    for (const l of LENGTHS) {
+      let touched = false;
+      for (const [c, key] of at(out, l.steps)) {
+        if (holds(c, l.when)) {
+          c[key] *= k;
+          touched = true;
+        }
+      }
+      if (touched) scaledFields.push(l.path);
+    }
     if (n.children) out.children = n.children;
     else delete out.children;
-    return out;
+    return { out, scaledFields };
   };
 
   const BOOKKEEP = new Set(["_spell", "phase", "internalOnly", "mirrorOverride", "_codecErrors", "_carryErrors"]);
@@ -185,27 +186,88 @@ export function resolveDesign(designInput) {
     return segs.join(";");
   };
   const deepStore = new Map();
+  const deepStoreMeta = new Map();
+  const deepPropStore = new Map();
   const derivedOf = new Map();
+  const derivedSourceInst = new Map();
   const builtSym = new WeakMap();
   const RAW = Symbol("raw");
-  const applyPatch = (out, patch, id) => {
-    if (!patch) return;
-    const wn = wireOf(id);
+
+  const ovProv = new Map();
+  const propProv = new Map();
+  const derivedProv = new Map();
+  const swapProv = new Map();
+  const swapByUnmarked = new Map();
+  const scaleProv = new Map();
+  const styleProv = new Map();
+  const structuralDiffsProv = new Map();
+
+  const recordOvProv = (addr, instanceId, guidPath, applied, overriddenFields = null) => {
+    const keys = Object.keys(applied);
+    if (!keys.length && !(Array.isArray(overriddenFields) && overriddenFields.length)) return;
+    let entry = ovProv.get(addr);
+    if (!entry) {
+      entry = { fields: new Set(), values: {}, sources: [] };
+      ovProv.set(addr, entry);
+    }
+    for (const k of keys) {
+      entry.fields.add(k);
+      entry.values[k] = applied[k];
+    }
+    if (Array.isArray(overriddenFields)) {
+      for (const f of overriddenFields) entry.fields.add(f);
+    }
+    const existingSrc = entry.sources.find(
+      (s) => s.instanceId === instanceId && JSON.stringify(s.guidPath) === JSON.stringify(guidPath),
+    );
+    if (existingSrc) {
+      const fSet = new Set([...existingSrc.fields, ...keys]);
+      existingSrc.fields = [...fSet];
+      if (Array.isArray(overriddenFields) && overriddenFields.length) {
+        existingSrc.overriddenFields = [...new Set([...(existingSrc.overriddenFields ?? []), ...overriddenFields])];
+      }
+    } else {
+      entry.sources.push({
+        instanceId,
+        guidPath,
+        fields: keys,
+        ...(Array.isArray(overriddenFields) && overriddenFields.length ? { overriddenFields: [...overriddenFields] } : {}),
+      });
+    }
+  };
+
+  const recordPropProv = (addr, rec) => {
+    let entry = propProv.get(addr);
+    if (!entry) {
+      entry = { fields: new Set(), assignments: [] };
+      propProv.set(addr, entry);
+    }
+    entry.fields.add(rec.targetField);
+    const dup = entry.assignments.some(
+      (a) => a.instanceId === rec.instanceId && a.defId === rec.defId && a.targetField === rec.targetField && a.bubbled === rec.bubbled,
+    );
+    if (!dup) entry.assignments.push(rec);
+  };
+
+  const decodePatchEntries = (patch, wireId, targetId = null, recordErrors = true) => {
+    const applied = {};
+    if (!patch || typeof patch !== "object") return { applied, keys: [] };
+    const wn = wireId ? wireOf(wireId) : undefined;
     for (const [k, v] of Object.entries(patch)) {
       if (k === "guidPath" || k === "guidPathTag") continue;
       if (k === "overriddenSymbolID") {
-        out.componentId = guidStr(v);
+        applied.componentId = typeof v === "string" ? v : guidStr(v);
         continue;
       }
       if (k === "miterLimit") {
         const ang = decMiterAngle(v);
-        if (ang !== undefined) out.strokeMiterAngle = ang;
-        else unresolved.push({ id: out.id, member: k, reason: "invalid miterLimit override value" });
+        if (ang !== undefined) applied.strokeMiterAngle = ang;
+        else if (recordErrors && targetId) unresolved.push({ id: targetId, member: k, reason: "invalid miterLimit override value" });
         continue;
       }
       const codec = PROJ_CODEC[k];
       if (!codec) {
-        out[k] = v;
+        applied[k] = v;
         continue;
       }
       let r;
@@ -215,14 +277,40 @@ export function resolveDesign(designInput) {
         r = RAW;
       }
       if (r === RAW) {
-        out[k] = v;
-        unresolved.push({ id: out.id, member: k, reason: "codec failed on override value" });
+        applied[k] = v;
+        if (recordErrors && targetId) unresolved.push({ id: targetId, member: k, reason: "codec failed on override value" });
         continue;
       }
-      out[k] = r && typeof r === "object" && ("design" in r || "unc" in r) ? r.design : r;
+      applied[k] = r && typeof r === "object" && ("design" in r || "unc" in r) ? r.design : r;
     }
-    canonicalizeNode(out, null, canonCtx);
+    return { applied, keys: Object.keys(applied) };
   };
+
+  const applyPatch = (out, patch, id) => {
+    if (!patch) return { applied: {}, keys: [] };
+    const { applied, keys } = decodePatchEntries(patch, id, out.id, true);
+    for (const [k, v] of Object.entries(applied)) out[k] = v;
+    canonicalizeNode(out, null, canonCtx);
+    return { applied, keys };
+  };
+
+  const parseGuidStr = (s) => {
+    if (s && typeof s === "object" && s.sessionID !== undefined) return s;
+    const parts = String(s ?? "").replace(/^I/, "").split(":").map(Number);
+    if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+      return { sessionID: parts[0], localID: parts[1] };
+    }
+    return null;
+  };
+
+  const PLUGIN_REF_TO_WIRE = {
+    characters: "textData",
+    visible: "visible",
+    mainComponent: "overriddenSymbolID",
+    inheritFillStyleID: "styleIdForFill",
+    slotContentId: "slotContentId",
+  };
+
   const NAME_RULES = NAME_RULES_JSON.rules;
   let anyParent = null;
   const componentNameOf = (id) => {
@@ -242,13 +330,29 @@ export function resolveDesign(designInput) {
   const declaredOverrides = new Map();
   const unmarked = (addr) => addr.split(";").map((s) => (s.startsWith("I") ? s.slice(1) : s)).join(";");
   const swappedTo = new Map();
-  const materialize = (inst, parentAbs, inherited = null, parentScale = 1) => {
+  const materialize = (inst, parentAbs, inherited = null, parentScale = 1, inheritedMeta = null, scaleSourceInstId = null) => {
     materializedIds.add(inst.id);
     const wireId = inst.id.split(";").pop();
     const kn = instById.get(wireId);
-    const wasComp = inst.componentId;
-    if (inherited?.overriddenSymbolID) inst.componentId = guidStr(inherited.overriddenSymbolID);
+    const wasComp = inst.componentId ?? null;
+    if (inherited?.overriddenSymbolID) {
+      const nextComp = typeof inherited.overriddenSymbolID === "string"
+        ? inherited.overriddenSymbolID
+        : guidStr(inherited.overriddenSymbolID);
+      inst.componentId = nextComp;
+      if (wasComp !== nextComp) {
+        const swapRec = {
+          wasComp,
+          toComp: nextComp,
+          byInstanceId: inheritedMeta?.byInstanceId ?? inst.id,
+          via: inheritedMeta?.via ?? "symbolOverride",
+        };
+        swapProv.set(inst.id, swapRec);
+        swapByUnmarked.set(unmarked(inst.id), swapRec);
+      }
+    }
     if (inst.children?.length && builtSym.get(inst) === inst.componentId) return;
+    const preChildren = Array.isArray(inst.children) && inst.children.length ? inst.children : null;
     const sym = inst.componentId ? designById.get(inst.componentId) : null;
     if (sym && inherited?.overriddenSymbolID && wasComp !== inst.componentId) {
       const was = designById.get(wasComp);
@@ -284,27 +388,86 @@ export function resolveDesign(designInput) {
       return { addr: ids.map((x, i) => (i === ids.length - 1 ? x : `I${x}`)).join(";") };
     };
     const p = prefix(inst);
+    const rawApiOverrides = new Map();
+    const resolveOverrideIdToAddr = (rawId) => {
+      if (!rawId) return null;
+      if (rawId === inst.id) return inst.id;
+      const segs = String(rawId).split(";");
+      if (segs.length > 1) {
+        const guids = segs.slice(1).map(parseGuidStr);
+        if (guids.every(Boolean)) {
+          const r = addrOf(guids);
+          if (!r.fail) return r.addr === sym.id ? inst.id : `${p};${r.addr}`;
+        }
+      }
+      return rawId;
+    };
+    const normField = (f) => (f === "stokeTopWeight" ? "strokeTopWeight" : f);
+    for (const ro of inst.overrides ?? kn?.overrides ?? []) {
+      if (ro?.id && Array.isArray(ro.overriddenFields)) {
+        const normFields = ro.overriddenFields.map(normField);
+        const resolvedAddr = resolveOverrideIdToAddr(ro.id);
+        rawApiOverrides.set(ro.id, normFields);
+        rawApiOverrides.set(unmarked(ro.id), normFields);
+        if (resolvedAddr) {
+          rawApiOverrides.set(resolvedAddr, normFields);
+          rawApiOverrides.set(unmarked(resolvedAddr), normFields);
+        }
+      }
+    }
     const ovByAddr = new Map();
-    for (const ov of kn?.symbolData?.symbolOverrides ?? []) {
-      const r = addrOf(ov.guidPath?.guids ?? []);
+    const ovSourceByAddr = new Map();
+    for (const ov of kn?.symbolData?.symbolOverrides ?? inst.symbolData?.symbolOverrides ?? []) {
+      const guids = ov.guidPath?.guids ?? [];
+      const r = addrOf(guids);
       if (r.fail) {
         const reason = `override target ${whereGuids(r.fail)}`;
         unresolved.push({ id: inst.id, member: "mirrorOverride", reason, guid: r.fail });
         continue;
       }
-      const addr = r.addr === sym.id ? inst.id : `${p};${r.addr}`;
-      if (ov.overriddenSymbolID) swappedTo.set(unmarked(addr), guidStr(ov.overriddenSymbolID));
+      const addr = guids.length === 0 || r.addr === sym.id ? inst.id : `${p};${r.addr}`;
+      const guidStrs = guids.map(guidStr);
+      if (ov.overriddenSymbolID) swappedTo.set(unmarked(addr), typeof ov.overriddenSymbolID === "string" ? ov.overriddenSymbolID : guidStr(ov.overriddenSymbolID));
       const prev = ovByAddr.get(addr);
       ovByAddr.set(addr, prev ? { ...prev, ...ov } : ov);
-      if (!declaredOverrides.has(addr)) {
+      ovSourceByAddr.set(addr, { instanceId: inst.id, guidPath: guidStrs });
+      const { applied: decodedFields } = decodePatchEntries(ov, addr.split(";").pop(), null, false);
+      const apiFields = rawApiOverrides.get(addr) ?? rawApiOverrides.get(unmarked(addr)) ?? null;
+      recordOvProv(addr, inst.id, guidStrs, decodedFields, apiFields);
+      const existingDecl = declaredOverrides.get(addr);
+      if (!existingDecl) {
         declaredOverrides.set(addr, {
           id: inst.id,
-          guids: (ov.guidPath?.guids ?? []).map(guidStr),
+          guids: guidStrs,
           inert: !!inherited?.overriddenSymbolID,
+          fields: { ...decodedFields },
         });
+      } else {
+        Object.assign(existingDecl.fields, decodedFields);
       }
     }
-    for (const [a, ov] of ovByAddr) if (a !== inst.id && !deepStore.has(a)) deepStore.set(a, ov);
+    // Preserve raw Plugin/REST inst.overrides entries even when not duplicated in symbolOverrides
+    for (const ro of inst.overrides ?? kn?.overrides ?? []) {
+      if (!ro?.id || !Array.isArray(ro.overriddenFields) || !ro.overriddenFields.length) continue;
+      const normFields = ro.overriddenFields.map(normField);
+      const targetAddr = resolveOverrideIdToAddr(ro.id) ?? ro.id;
+      const existing = ovProv.get(targetAddr);
+      if (!existing) {
+        const rootFields = {};
+        if (targetAddr === inst.id) {
+          for (const f of normFields) {
+            if (inst[f] !== undefined) rootFields[f] = inst[f];
+          }
+        }
+        recordOvProv(targetAddr, inst.id, targetAddr === inst.id ? [] : targetAddr.split(";").slice(1), rootFields, normFields);
+      }
+    }
+    for (const [a, ov] of ovByAddr) {
+      if (a !== inst.id && !deepStore.has(a)) {
+        deepStore.set(a, ov);
+        deepStoreMeta.set(a, { byInstanceId: inst.id, via: "symbolOverride" });
+      }
+    }
     const setAbs = (out, abs) => {
       out.absoluteTransform = abs;
       const bb = bboxOf(abs, out.size);
@@ -313,33 +476,152 @@ export function resolveDesign(designInput) {
       return abs;
     };
     applyPatch(inst, inherited, wireId);
+    const ownScale = inst.symbolData?.uniformScaleFactor ?? inst.uniformScaleFactor;
     const k = rescaleOf(inst, parentScale);
-    const assigned = new Map((inst.componentPropAssignments ?? []).map((a) => [guidStr(a.defID), a.value]));
-    if (assigned.size) {
-      (function walk(s) {
-        for (const c of s.children ?? []) {
+    const effScaleSource = typeof ownScale === "number" && ownScale > 0 && ownScale !== 1
+      ? inst.id
+      : scaleSourceInstId;
+    if (k !== 1) {
+      scaleProv.set(inst.id, {
+        scale: k,
+        ...(typeof ownScale === "number" && ownScale > 0 ? { ownScale } : {}),
+        fromInstanceId: effScaleSource ?? inst.id,
+        scaledFields: scaleProv.get(inst.id)?.scaledFields ?? [],
+      });
+    }
+
+    const propPatchByAddr = new Map();
+    const assignedKiwi = new Map((inst.componentPropAssignments ?? []).map((a) => [guidStr(a.defID), a.value]));
+    const assignedPlugin = !assignedKiwi.size && inst.componentProperties && typeof inst.componentProperties === "object"
+      ? new Map(Object.entries(inst.componentProperties))
+      : new Map();
+
+    if (assignedKiwi.size || assignedPlugin.size) {
+      const resolvePropValueForField = (key, rawVal, isPlugin) => {
+        if (isPlugin) {
+          const val = rawVal && typeof rawVal === "object" && "value" in rawVal ? rawVal.value : rawVal;
+          if (val === undefined) return { patchVal: undefined, cleanVal: undefined };
+          if (key === "textData") return { patchVal: typeof val === "string" ? { characters: val } : val, cleanVal: val };
+          if (key === "overriddenSymbolID") return { patchVal: parseGuidStr(val) ?? val, cleanVal: String(val) };
+          return { patchVal: val, cleanVal: val };
+        }
+        const cleanVal = propValueFromKiwi(rawVal);
+        if (cleanVal === undefined) return { patchVal: undefined, cleanVal: undefined };
+        if (key === "textData") {
+          const tv = rawVal.textValue !== undefined ? rawVal.textValue : cleanVal;
+          return { patchVal: typeof tv === "string" ? { characters: tv } : tv, cleanVal };
+        }
+        if (key === "overriddenSymbolID") {
+          return { patchVal: rawVal.guidValue ?? parseGuidStr(cleanVal) ?? cleanVal, cleanVal };
+        }
+        const rawFirst = rawVal && typeof rawVal === "object"
+          ? Object.values(rawVal).find((x) => x !== undefined)
+          : rawVal;
+        return { patchVal: rawFirst !== undefined ? rawFirst : cleanVal, cleanVal };
+      };
+
+      const walkProps = (container, curPrefix, bubbled, visitedSyms) => {
+        for (const c of container.children ?? []) {
           const patch = {};
-          const refs = [
-            ...(c.componentPropRefs ?? []).filter((r) => !r.isDeleted).map((r) => [r.defID, r.componentPropNodeField]),
+          const addr = `${curPrefix};${c.id}`;
+          const kiwiRefs = [
+            ...(c.componentPropRefs ?? []).filter((r) => !r.isDeleted).map((r) => [r.defID, r.componentPropNodeField ?? r.nodeField]),
             ...(c.parameterConsumptionMap?.entries ?? [])
               .filter((e) => e.variableData?.dataType === "PROP_REF" && e.variableData.value?.propRefValue?.defId)
               .map((e) => [e.variableData.value.propRefValue.defId, e.variableField]),
           ];
-          for (const [defID, field] of refs) {
-            const v = assigned.get(guidStr(defID));
-            const key = v && fieldOfEnum(field);
-            const value = v && Object.values(v).find((x) => x !== undefined);
-            if (key && value !== undefined) patch[key] = value;
+          if (assignedKiwi.size) {
+            for (const [defID, field] of kiwiRefs) {
+              if (!defID) continue;
+              const defIdStr = guidStr(defID);
+              const v = assignedKiwi.get(defIdStr);
+              if (v === undefined) continue;
+              const key = fieldOfEnum(field);
+              if (!key) continue;
+              const { patchVal, cleanVal } = resolvePropValueForField(key, v, false);
+              if (patchVal !== undefined) {
+                patch[key] = patchVal;
+                const meta = defMetaById.get(defIdStr);
+                recordPropProv(addr, {
+                  instanceId: inst.id,
+                  defId: defIdStr,
+                  ...(meta?.key ? { defKey: meta.key } : {}),
+                  ...(meta?.type ? { propType: meta.type } : {}),
+                  nodeField: String(field),
+                  targetField: key === "overriddenSymbolID" ? "componentId" : key,
+                  value: cleanVal,
+                  bubbled,
+                });
+              }
+            }
+          }
+          if (assignedPlugin.size && c.componentPropertyReferences && typeof c.componentPropertyReferences === "object") {
+            for (const [refField, propKey] of Object.entries(c.componentPropertyReferences)) {
+              const entry = assignedPlugin.get(propKey);
+              if (entry === undefined) continue;
+              const wireKey = PLUGIN_REF_TO_WIRE[refField] ?? fieldOfEnum(refField) ?? refField;
+              const { patchVal, cleanVal } = resolvePropValueForField(wireKey, entry, true);
+              if (patchVal !== undefined) {
+                patch[wireKey] = patchVal;
+                const hashIdx = String(propKey).lastIndexOf("#");
+                const defIdStr = hashIdx >= 0 ? String(propKey).slice(hashIdx + 1) : String(propKey);
+                recordPropProv(addr, {
+                  instanceId: inst.id,
+                  defId: defIdStr,
+                  defKey: String(propKey),
+                  ...(entry && typeof entry === "object" && entry.type ? { propType: entry.type } : {}),
+                  nodeField: refField,
+                  targetField: wireKey === "overriddenSymbolID" ? "componentId" : wireKey,
+                  value: cleanVal,
+                  bubbled,
+                });
+              }
+            }
           }
           if (Object.keys(patch).length) {
-            const addr = `${p};${c.id}`;
-            const had = ovByAddr.get(addr);
-            ovByAddr.set(addr, had ? { ...patch, ...had } : patch);
+            if (patch.overriddenSymbolID) {
+              const nextComp = typeof patch.overriddenSymbolID === "string"
+                ? patch.overriddenSymbolID
+                : guidStr(patch.overriddenSymbolID);
+              swappedTo.set(unmarked(addr), nextComp);
+            }
+            const hadLocal = propPatchByAddr.get(addr);
+            propPatchByAddr.set(addr, hadLocal ? { ...hadLocal, ...patch } : patch);
+            if (bubbled) {
+              const hadDeep = deepPropStore.get(addr);
+              deepPropStore.set(addr, hadDeep ? { ...hadDeep, ...patch } : patch);
+            }
           }
-          if (c.type !== "INSTANCE") walk(c);
+          if (c.type !== "INSTANCE") {
+            walkProps(c, curPrefix, bubbled, visitedSyms);
+          } else {
+            const bubbleEnabled =
+              c.propsAreBubbled === true
+              || (Array.isArray(container.exposedInstanceIds) && container.exposedInstanceIds.includes(c.id))
+              || (Array.isArray(sym.exposedInstanceIds) && sym.exposedInstanceIds.includes(c.id))
+              || sym.propsAreBubbled === true
+              || inst.propsAreBubbled === true;
+            if (bubbleEnabled) {
+              const swapFromOv = ovByAddr.get(addr)?.overriddenSymbolID ?? deepStore.get(addr)?.overriddenSymbolID ?? patch.overriddenSymbolID;
+              const effCompId = swapFromOv
+                ? (typeof swapFromOv === "string" ? swapFromOv : guidStr(swapFromOv))
+                : c.componentId;
+              const innerSym = effCompId ? designById.get(effCompId) : null;
+              const nestedPrefix = `${curPrefix};I${c.id}`;
+              if (innerSym && !visitedSyms.has(innerSym.id)) {
+                const nextVisited = new Set(visitedSyms);
+                nextVisited.add(innerSym.id);
+                walkProps(innerSym, nestedPrefix, true, nextVisited);
+              } else if (Array.isArray(c.children) && c.children.length) {
+                walkProps(c, nestedPrefix, true, visitedSyms);
+              }
+            }
+          }
         }
-      })(sym);
+      };
+      walkProps(sym, p, false, new Set([sym.id]));
     }
+
     const ip = ovByAddr.get(inst.id) ?? inherited;
     const pAbsI = parentAbs ?? parentOf.get(inst)?.absoluteTransform;
     const instAbs = setAbs(
@@ -349,17 +631,39 @@ export function resolveDesign(designInput) {
         : inst.absoluteTransform,
     );
     const mirror = (s, pAbs) => {
-      const out = { ...(k === 1 ? s : rescaled(s, k)), id: `${p};${s.id}` };
+      let out;
+      if (k === 1) {
+        out = { ...s, id: `${p};${s.id}` };
+      } else {
+        const res = rescaled(s, k);
+        out = { ...res.out, id: `${p};${s.id}` };
+        scaleProv.set(out.id, {
+          scale: k,
+          fromInstanceId: effScaleSource ?? inst.id,
+          scaledFields: res.scaledFields,
+        });
+      }
       materializedIds.add(out.id);
       mirroredNodes.add(out);
+      const propLocal = propPatchByAddr.get(out.id);
+      const propDeep = deepPropStore.get(out.id);
+      const propPatch = propLocal && propDeep ? { ...propLocal, ...propDeep } : (propDeep ?? propLocal ?? null);
       const def = ovByAddr.get(out.id);
       const outer = deepStore.get(out.id);
-      const patch = def && outer && def !== outer ? { ...def, ...outer } : (outer ?? def ?? null);
+      const manualPatch = def && outer && def !== outer ? { ...def, ...outer } : (outer ?? def ?? null);
+      const patch = propPatch && manualPatch
+        ? { ...propPatch, ...manualPatch }
+        : (manualPatch ?? propPatch ?? null);
+      const patchMeta = manualPatch?.overriddenSymbolID
+        ? (outer?.overriddenSymbolID ? deepStoreMeta.get(out.id) : { byInstanceId: inst.id, via: "symbolOverride" })
+        : propPatch?.overriddenSymbolID
+          ? { byInstanceId: inst.id, via: "componentPropAssignment" }
+          : null;
       const srcComp = out.componentId;
       if (out.type === "INSTANCE" && (!out.children?.length || mirroredNodes.has(s))) {
         delete out.children;
         delete out.absoluteTransform;
-        materialize(out, pAbs, patch, k);
+        materialize(out, pAbs, patch, k, patchMeta, effScaleSource);
         if (!out.absoluteTransform) setAbs(out, mul(pAbs, out.transform ?? IDENT));
         return out;
       }
@@ -372,13 +676,71 @@ export function resolveDesign(designInput) {
       return out;
     };
     const kids = (sym.children ?? []).map((c) => mirror(c, instAbs));
+    if (preChildren) {
+      const preByAddr = new Map();
+      const indexPre = (list) => {
+        for (const pc of list ?? []) {
+          if (!pc || typeof pc !== "object") continue;
+          const rAddr = resolveOverrideIdToAddr(pc.id);
+          if (pc.id) preByAddr.set(pc.id, pc);
+          if (rAddr) preByAddr.set(rAddr, pc);
+          if (pc.type !== "INSTANCE") indexPre(pc.children);
+        }
+      };
+      indexPre(preChildren);
+      const extraChildIds = [];
+      const markSubtreeMaterialized = (node) => {
+        if (!node || typeof node !== "object") return;
+        if (node.id) materializedIds.add(node.id);
+        for (const ch of node.children ?? []) markSubtreeMaterialized(ch);
+      };
+      const mergeExtras = (templateKids, materializedKids, preKids) => {
+        if (!Array.isArray(preKids) || !preKids.length) return;
+        const tmplTails = new Set();
+        for (const sc of templateKids ?? []) {
+          if (sc.id) tmplTails.add(sc.id);
+          if (sc.overrideKey) tmplTails.add(guidStr(sc.overrideKey));
+        }
+        const matIds = new Set(materializedKids.map((c) => c.id));
+        for (const pc of preKids) {
+          const tail = typeof pc?.id === "string" ? pc.id.split(";").pop() : null;
+          const rAddr = resolveOverrideIdToAddr(pc?.id);
+          if (pc?.id && !matIds.has(pc.id) && (!rAddr || !matIds.has(rAddr)) && (!tail || !tmplTails.has(tail))) {
+            materializedKids.push(pc);
+            extraChildIds.push(pc.id);
+            markSubtreeMaterialized(pc);
+          }
+        }
+        for (let i = 0; i < (templateKids ?? []).length; i += 1) {
+          const sc = templateKids[i];
+          const mk = materializedKids[i];
+          if (!sc || !mk || mk.type === "INSTANCE") continue;
+          const matchingPre = preByAddr.get(mk.id);
+          if (matchingPre && Array.isArray(matchingPre.children) && matchingPre.children.length) {
+            mk.children ??= [];
+            mergeExtras(sc.children ?? [], mk.children, matchingPre.children);
+            if (!mk.children.length) delete mk.children;
+          }
+        }
+      };
+      mergeExtras(sym.children ?? [], kids, preChildren);
+      if (extraChildIds.length) {
+        structuralDiffsProv.set(inst.id, {
+          instanceId: inst.id,
+          masterId: sym.id,
+          extraChildIds,
+        });
+      }
+    }
     if (kids.length) inst.children = kids;
     else delete inst.children;
     builtSym.set(inst, inst.componentId);
     mirroredNodes.add(inst);
     (function w(n) {
-      const patch = deepStore.get(n.id);
-      if (patch && patch !== ovByAddr.get(n.id)) applyPatch(n, patch, n.id.split(";").pop());
+      const propDeep = deepPropStore.get(n.id);
+      const manualDeep = deepStore.get(n.id);
+      if (propDeep && propDeep !== propPatchByAddr.get(n.id)) applyPatch(n, propDeep, n.id.split(";").pop());
+      if (manualDeep && manualDeep !== ovByAddr.get(n.id)) applyPatch(n, manualDeep, n.id.split(";").pop());
       (n.children ?? []).forEach(w);
     })({ children: inst.children ?? [] });
     const derived = inst.derivedSymbolData ?? kn?.derivedSymbolData ?? [];
@@ -393,7 +755,10 @@ export function resolveDesign(designInput) {
       for (const { guidPath, ...dd } of derived) {
         const r = addrOf(guidPath?.guids ?? []);
         const n = r.fail ? null : here.get(r.addr === sym.id ? inst.id : `${p};${r.addr}`);
-        if (n) derivedOf.set(n, { ...derivedOf.get(n), ...dd });
+        if (n) {
+          derivedOf.set(n, { ...derivedOf.get(n), ...dd });
+          derivedSourceInst.set(n, inst.id);
+        }
       }
     }
   };
@@ -402,7 +767,16 @@ export function resolveDesign(designInput) {
     const abs = n?.absoluteTransform ?? pAbs;
     (n?.children ?? []).forEach((c) => w(c, abs));
   })(documentNode, IDENT);
-  for (const [n, d] of derivedOf) applyPatch(n, d, n.id.split(";").pop());
+  for (const [n, d] of derivedOf) {
+    const { applied, keys } = applyPatch(n, d, n.id.split(";").pop());
+    if (keys.length) {
+      derivedProv.set(n.id, {
+        fields: keys,
+        values: applied,
+        instanceId: derivedSourceInst.get(n) ?? n.id,
+      });
+    }
+  }
 
   placeAll(documentNode, IDENT);
 
@@ -412,7 +786,8 @@ export function resolveDesign(designInput) {
     const st = ref?.guid ? designById.get(guidStr(ref.guid)) : ref?.assetRef ? styleByKey.get(ref.assetRef.key) : null;
     return st?.styleType ? st : null;
   };
-  const TEXT_STYLE = STYLE_JSON.copy;
+  const TEXT_STYLE = [...new Set([...STYLE_JSON.copy, "textDecorationSkipInk", "leadingTrim", "listSpacing"])];
+  const TEXT_STYLE_FALLBACK = ["textAlignHorizontal", "textAlignVertical", "textAutoResize"];
   (function linkStyles(n) {
     const refs = [
       ["styleIdForFill", n.styleIdForFill],
@@ -427,30 +802,82 @@ export function resolveDesign(designInput) {
         unresolved.push({ id: n.id, member, reason: "unresolved style reference" });
         continue;
       }
-      if (member === "styleIdForFill" && st.fillPaints) n.fillPaints = DECODE.paints(st.fillPaints);
-      if (member === "styleIdForStrokeFill" && st.fillPaints) n.strokePaints = DECODE.paints(st.fillPaints);
-      if (member === "styleIdForEffect" && st.effects) n.effects = DECODE.effects(st.effects);
-      if (member === "styleIdForText") for (const k of TEXT_STYLE) if (st[k] !== undefined) n[k] = st[k];
+      const copiedFields = [];
+      if (member === "styleIdForFill" && st.fillPaints) {
+        n.fillPaints = DECODE.paints(st.fillPaints);
+        copiedFields.push("fillPaints");
+      }
+      if (member === "styleIdForStrokeFill" && st.fillPaints) {
+        n.strokePaints = DECODE.paints(st.fillPaints);
+        copiedFields.push("strokePaints");
+      }
+      if (member === "styleIdForEffect" && st.effects) {
+        n.effects = DECODE.effects(st.effects);
+        copiedFields.push("effects");
+      }
+      if (member === "styleIdForText") {
+        for (const k of TEXT_STYLE) {
+          if (st[k] !== undefined) {
+            n[k] = st[k];
+            copiedFields.push(k);
+          }
+        }
+        for (const k of TEXT_STYLE_FALLBACK) {
+          if (n[k] === undefined && st[k] !== undefined) {
+            n[k] = st[k];
+            copiedFields.push(k);
+          }
+        }
+      }
+      const list = styleProv.get(n.id) ?? [];
+      list.push({
+        member,
+        styleId: st.id ?? null,
+        ...(st.key ? { styleKey: st.key } : {}),
+        ...(st.name ? { styleName: st.name } : {}),
+        copiedFields,
+      });
+      styleProv.set(n.id, list);
     }
     (n.children ?? []).forEach(linkStyles);
   })(documentNode);
 
-  const underSwap = (addr) => {
+  const findSwappedAncestor = (addr) => {
     const segs = unmarked(addr).split(";");
-    for (let i = 1; i < segs.length; i++) if (swappedTo.has(segs.slice(0, i).join(";"))) return true;
-    return false;
+    for (let i = 1; i < segs.length; i++) {
+      const key = segs.slice(0, i).join(";");
+      if (swapByUnmarked.has(key)) return swapByUnmarked.get(key);
+      if (swappedTo.has(key)) return { wasComp: null, toComp: swappedTo.get(key) };
+    }
+    return null;
   };
   const superseded = [];
   for (const [addr, d] of declaredOverrides) {
     if (!materializedIds.has(addr)) {
-      const inert = d.inert || underSwap(addr);
-      (inert ? superseded : unresolved).push({
-        id: d.id,
-        member: "mirrorOverride",
-        reason: inert ? "override target outside the swapped symbol" : "override target not materialized",
-        guid: d.guids[d.guids.length - 1],
-        guidPath: d.guids,
-      });
+      const swapAnc = findSwappedAncestor(addr);
+      const inert = d.inert || !!swapAnc;
+      if (inert) {
+        superseded.push({
+          id: d.id,
+          addr,
+          member: "mirrorOverride",
+          reason: "override target outside the swapped symbol",
+          guid: d.guids[d.guids.length - 1],
+          guidPath: d.guids,
+          fields: d.fields ?? {},
+          ...(swapAnc ? { swappedFrom: swapAnc.wasComp, swappedTo: swapAnc.toComp } : {}),
+        });
+      } else {
+        unresolved.push({
+          id: d.id,
+          addr,
+          member: "mirrorOverride",
+          reason: "override target not materialized",
+          guid: d.guids[d.guids.length - 1],
+          guidPath: d.guids,
+          fields: d.fields ?? {},
+        });
+      }
     }
   }
 
@@ -471,6 +898,28 @@ export function resolveDesign(designInput) {
     }
   }
 
+  const mapToObj = (map, transform = (v) => v, filter = null) => {
+    const out = {};
+    for (const [k, v] of map) {
+      if (filter && !filter(k, v)) continue;
+      out[k] = transform(v);
+    }
+    return out;
+  };
+  const provenance = {
+    ovByAddr: mapToObj(
+      ovProv,
+      (v) => ({ fields: [...v.fields], values: v.values, sources: v.sources }),
+      (addr) => materializedIds.has(addr),
+    ),
+    componentPropAssignments: mapToObj(propProv, (v) => ({ fields: [...v.fields], assignments: v.assignments })),
+    derivedOf: mapToObj(derivedProv),
+    swappedTo: mapToObj(swapProv),
+    uniformScaleFactor: mapToObj(scaleProv),
+    styles: mapToObj(styleProv),
+    structuralDiffs: mapToObj(structuralDiffsProv),
+  };
+
   const editorType = design.editorType ?? design._origin?.editorType ?? FIG.meta?.editor_type;
   const resolved = {
     name: design.name ?? "fig-restore",
@@ -484,10 +933,13 @@ export function resolveDesign(designInput) {
     ...(design.componentSets ? { componentSets: design.componentSets } : {}),
     ...(design._origin ? { _origin: design._origin } : {}),
     ...(design._fig ? { _fig: FIG } : {}),
+    _resolve: {
+      version: 2,
+      unresolved,
+      superseded,
+      provenance,
+    },
   };
-  if (unresolved.length || superseded.length) {
-    resolved._resolve = { unresolved, ...(superseded.length ? { superseded } : {}) };
-  }
   return resolved;
 }
 

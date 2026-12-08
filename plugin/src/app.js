@@ -21,7 +21,7 @@ const REMOVE_MS = 150;
 
 let panel = initial;
 let lastKind = null;
-const docImages = [];
+const docImages = new Map();
 let keyHint = null;
 
 const basket = new Map();
@@ -187,8 +187,8 @@ function fail(error) {
 function save(value) {
   const enc = new TextEncoder();
   const files = [{ name: 'design.json', data: enc.encode(JSON.stringify(value)) }];
-  for (const im of docImages) files.push({ name: im.path, data: b64ToBytes(im.b64) });
-  docImages.length = 0;
+  for (const [path, b64] of docImages) files.push({ name: path, data: b64ToBytes(b64) });
+  docImages.clear();
 
   const url = URL.createObjectURL(zipStore(files));
   const a = document.createElement('a');
@@ -203,7 +203,7 @@ window.onmessage = (e) => {
   if (!m) return;
   try {
     if (m.type === 'image') {
-      docImages.push({ path: m.path, b64: m.b64 });
+      docImages.set(m.path, m.b64);
       return;
     }
     if (m.type === 'selection') {
@@ -233,7 +233,7 @@ window.onmessage = (e) => {
 };
 
 function start(nodeIds) {
-  docImages.length = 0;
+  docImages.clear();
   dispatch({ type: 'start' });
   const msg = { type: 'export', nodeIds, fileKey: keyHint };
   if (!nodeIds) msg.scope = 'document';
