@@ -1,6 +1,7 @@
 import { FRAME, HEIGHT } from "./panel.js";
 import "./export-doc.mjs";
 
+// Chesterton's fence: selbar (28) + 5.5 rows (154) + foot (45) = 227px; during export basket folds closed and stage uses 197px.
 const MAX_H = 227;
 const NODE_CAP = 500;
 
@@ -34,11 +35,28 @@ globalThis.__rtOnImage = (path, b64) => {
 };
 
 let lastPost = 0;
-globalThis.__rtOnProgress = (done, total) => {
+let lastPhase = null;
+globalThis.__rtOnProgress = (done, total, meta) => {
   const now = Date.now();
-  if (done !== total && now - lastPost < 80) return;
+  const phase = meta && meta.phase ? meta.phase : null;
+  const phaseChanged = phase !== lastPhase;
+  if (!phaseChanged && done !== total && now - lastPost < 60) return;
   lastPost = now;
-  figma.ui.postMessage({ type: "progress", done, total });
+  lastPhase = phase;
+  figma.ui.postMessage({
+    type: "progress",
+    done: meta ? meta.done : done,
+    total: meta ? meta.total : total,
+    ...(phase ? { phase } : {}),
+    ...(meta && typeof meta.weightDone === "number" ? { weightDone: meta.weightDone } : {}),
+    ...(meta && typeof meta.weightTotal === "number" ? { weightTotal: meta.weightTotal } : {}),
+  });
+};
+
+globalThis.__rtOnSnapshot = (b64, width, height) => {
+  try {
+    figma.ui.postMessage({ type: "snapshot", b64, width, height });
+  } catch {}
 };
 
 figma.ui.onmessage = async (msg) => {
@@ -99,6 +117,8 @@ figma.ui.onmessage = async (msg) => {
   if (typeof msg.fileKey === "string" && msg.fileKey) payload.fileKey = msg.fileKey;
   if (msg.scope === "document" || msg.scope === "page" || msg.scope === "selection") payload.scope = msg.scope;
   globalThis.__rtPayload = Object.keys(payload).length ? payload : undefined;
+  lastPhase = null;
+  await new Promise((resolve) => setTimeout(resolve, 16));
   try {
     const value = await globalThis.__rtJob(figma);
     figma.ui.postMessage({ type: "doc", ok: true, value });

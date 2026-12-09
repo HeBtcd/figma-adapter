@@ -7,7 +7,7 @@ import vm from "node:vm";
 import { extractFigZipEntry, parseFig } from "figma-format/fig";
 import { zipStore, b64ToBytes } from "./src/zip.js";
 import { parsePaste, fileKeyOf } from "./src/paste.js";
-import { initial, reduce, chrome, percent } from "./src/panel.js";
+import { initial, reduce, chrome, percent, workRatio, formatBytes, IMAGE_UNIT_WEIGHT, STAGE_HEIGHT } from "./src/panel.js";
 import { resolveDesign } from "../translator/resolve.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -1053,4 +1053,180 @@ test("plugin/src/export-doc.mjs enforces DAG/raster state-space invariants acros
     assert.equal(calls.get("60:1"), 1, "parent frame preview must run once");
     assert.equal(design.document.children[0].children.length, 1, "pruned child root must not duplicate at top level");
   }
+});
+
+test("plugin/src/panel.js enforces locked-weight monotonicity, STAGE_HEIGHT bounds, and zero-middot GUI chrome", () => {
+  assert.equal(formatBytes(512), "512 B");
+  assert.equal(formatBytes(2048), "2 KB");
+  assert.equal(formatBytes(1572864), "1.5 MB");
+  assert.equal(IMAGE_UNIT_WEIGHT, 0.2);
+  assert.equal(STAGE_HEIGHT, 158);
+
+  // 1. Scan reports null ratio (no fake percentage bar during discovery)
+  assert.equal(workRatio("scan", 50, 100, 0), null);
+  assert.equal(workRatio("pack", 0, 0, 0.4), 1);
+
+  // 2. Phase machine produces clean GUI { verb, meta } with zero middot and monotonic locked weights
+  let st = reduce(initial, { type: "start" });
+  st = reduce(st, { type: "progress", phase: "scan", done: 50, total: 0 });
+  let ch = chrome(st);
+  assert.equal(ch.verb, "Scanning");
+  assert.equal(ch.meta, "50");
+  assert.equal(ch.ratio, null);
+  assert.equal(ch.fill, "");
+  assert.equal(ch.label.includes("·"), false);
+
+  const totalW = IMAGE_UNIT_WEIGHT * 5 + 10 + 1;
+  st = reduce(st, { type: "progress", phase: "images", done: 2, total: 5, weightDone: 0.4, weightTotal: totalW });
+  ch = chrome(st);
+  assert.equal(ch.verb, "Loading images");
+  assert.equal(ch.meta, "2 / 5");
+  assert.equal(ch.label.includes("·"), false);
+  const w1 = st.highWater;
+  assert.ok(w1 > 0 && w1 < 0.1);
+
+  st = reduce(st, { type: "progress", phase: "rasters", done: 3, total: 10, weightDone: 4, weightTotal: totalW });
+  ch = chrome(st);
+  assert.equal(ch.verb, "Rendering");
+  assert.equal(ch.meta, "3 / 10");
+  assert.ok(st.highWater > w1);
+  const w2 = st.highWater;
+
+  st = reduce(st, { type: "progress", phase: "previews", done: 1, total: 1, weightDone: totalW, weightTotal: totalW });
+  ch = chrome(st);
+  assert.equal(ch.verb, "Previews");
+  assert.equal(ch.meta, "1 / 1");
+  assert.equal(st.highWater, 1);
+  assert.ok(st.highWater >= w2);
+
+  st = reduce(st, { type: "progress", phase: "pack", done: 0, total: 1, weightDone: 1, weightTotal: 1 });
+  ch = chrome(st);
+  assert.equal(ch.verb, "Packing");
+  assert.equal(ch.meta, "");
+
+  st = reduce(st, { type: "done", bytes: 1572864 });
+  ch = chrome(st);
+  assert.equal(ch.verb, "Saved");
+  assert.equal(ch.meta, "1.5 MB");
+  assert.equal(ch.label.includes("·"), false);
+});
+
+test("plugin/src/export-doc.mjs emits early real snapshot and monotonic locked-weight progress (0.2*images + rasters + previews)", async () => {
+  const mixed = Symbol("figma.mixed");
+  const ident = [[1, 0, 0], [0, 1, 0]];
+  const pngBytes = (tag) => Uint8Array.from([0x89, 0x50, 0x4e, 0x47, tag & 0xff, 1, 2, 3]);
+  const wire = (n) => {
+    n.findAll = (pred) => (n.children ?? []).flatMap((c) => (pred(c) ? [c, ...c.findAll(pred)] : c.findAll(pred)));
+    n.findOne = (pred) => {
+      for (const c of n.children ?? []) {
+        if (pred(c)) return c;
+        const h = c.findOne(pred);
+        if (h) return h;
+      }
+      return null;
+    };
+    for (const c of n.children ?? []) { c.parent = n; wire(c); }
+    return n;
+  };
+
+  const remoteMaster = wire({
+    id: "500:1", type: "COMPONENT", name: "RemoteIcon", key: "k-remote",
+    width: 16, height: 16, relativeTransform: ident, absoluteTransform: ident,
+    absoluteBoundingBox: { x: 9999, y: 9999, width: 16, height: 16 },
+    fills: [], strokes: [], exportAsync: async () => pngBytes(1),
+    children: [
+      {
+        id: "500:2", type: "VECTOR", name: "RemoteVec", width: 16, height: 16,
+        relativeTransform: ident, absoluteTransform: ident,
+        absoluteBoundingBox: { x: 9999, y: 9999, width: 16, height: 16 },
+        fills: [{ type: "SOLID", color: { r: 0, g: 0, b: 0, a: 1 }, visible: true }], strokes: [], children: [],
+      },
+    ],
+  });
+
+  const heroFrame = wire({
+    id: "600:1", type: "FRAME", name: "LoginCard", width: 320, height: 240,
+    relativeTransform: ident, absoluteTransform: ident,
+    absoluteBoundingBox: { x: 0, y: 0, width: 320, height: 240 },
+    fills: [{ type: "SOLID", color: { r: 0.1, g: 0.1, b: 0.2, a: 1 }, visible: true }],
+    strokes: [],
+    exportAsync: async () => pngBytes(2),
+    children: [
+      {
+        id: "600:2", type: "RECTANGLE", name: "Photo", width: 80, height: 80,
+        relativeTransform: ident, absoluteTransform: ident,
+        absoluteBoundingBox: { x: 20, y: 20, width: 80, height: 80 },
+        fills: [{ type: "IMAGE", imageHash: "img-a", visible: true }], strokes: [], children: [],
+      },
+      {
+        id: "600:3", type: "VECTOR", name: "LogoMark", width: 24, height: 24,
+        relativeTransform: ident, absoluteTransform: ident,
+        absoluteBoundingBox: { x: 120, y: 20, width: 24, height: 24 },
+        fills: [{ type: "SOLID", color: { r: 1, g: 0, b: 0, a: 1 }, visible: true }], strokes: [],
+        exportAsync: async () => pngBytes(3),
+        children: [],
+      },
+      {
+        id: "600:4", type: "INSTANCE", name: "IconUse", width: 16, height: 16,
+        relativeTransform: ident, absoluteTransform: ident,
+        absoluteBoundingBox: { x: 200, y: 20, width: 16, height: 16 },
+        getMainComponentAsync: async () => remoteMaster,
+        children: [
+          {
+            id: "I600:4;500:2", type: "VECTOR", name: "RemoteVec", width: 16, height: 16,
+            relativeTransform: ident, absoluteTransform: ident,
+            absoluteBoundingBox: { x: 200, y: 20, width: 16, height: 16 },
+            fills: [{ type: "SOLID", color: { r: 0, g: 0, b: 0, a: 1 }, visible: true }], strokes: [], children: [],
+          },
+        ],
+      },
+    ],
+  });
+
+  const page = wire({ id: "0:1", type: "PAGE", name: "Main", children: [heroFrame], selection: [heroFrame] });
+  const figma = {
+    fileKey: "fk-bp", editorType: "figma", mixed,
+    root: { name: "BpDoc", children: [page] },
+    currentPage: page,
+    getNodeByIdAsync: async () => null,
+    getImageByHash: (h) => (h === "img-a" ? { getBytesAsync: async () => pngBytes(9) } : null),
+    base64Encode: (b) => Buffer.from(b).toString("base64"),
+  };
+
+  let state = reduce(initial, { type: "start" });
+  const events = [];
+  const snapshots = [];
+  const sandbox = {
+    globalThis: {},
+    __rtOnProgress: (_done, _total, meta) => {
+      state = reduce(state, {
+        type: "progress",
+        phase: meta.phase,
+        done: meta.done,
+        total: meta.total,
+        weightDone: meta.weightDone,
+        weightTotal: meta.weightTotal,
+      });
+      events.push({ phase: meta.phase, done: meta.done, hw: state.highWater, weightTotal: meta.weightTotal });
+    },
+    __rtOnSnapshot: (b64, width, height) => {
+      snapshots.push({ b64, width, height, scannedBefore: events.reduce((a, e) => a + (e.done ?? 0), 0) });
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(exportDocSource, sandbox);
+  await sandbox.globalThis.__rtJob(figma, {});
+
+  assert.equal(snapshots.length, 1, "early snapshot emitted once");
+  assert.equal(snapshots[0].width, 320);
+  assert.equal(snapshots[0].height, 240);
+  assert.equal(snapshots[0].b64, Buffer.from(pngBytes(2)).toString("base64"));
+  assert.equal(snapshots[0].scannedBefore, 0, "snapshot emitted BEFORE scanning any nodes");
+
+  assert.ok(events.length >= 4);
+  for (let i = 1; i < events.length; i += 1) {
+    assert.ok(events[i].hw >= events[i - 1].hw, `highWater regressed from ${JSON.stringify(events[i - 1])} to ${JSON.stringify(events[i])}`);
+  }
+  assert.equal(events[events.length - 1].hw, 1, "final locked work ratio reaches 1.0");
+  assert.ok(events.some((e) => Math.abs(e.weightTotal - 4.2) < 1e-9), "locked weightTotal = 0.2*1 + 2 rasters + 2 previews");
 });

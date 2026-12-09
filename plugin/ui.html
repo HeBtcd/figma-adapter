@@ -76,8 +76,8 @@
     grid-template-rows: 0fr;
     opacity: 0;
     transition:
-      grid-template-rows var(--t-mid) var(--ease-out),
-      opacity var(--t-fast) var(--ease-out);
+      grid-template-rows 260ms cubic-bezier(.22, 1, .36, 1),
+      opacity 180ms ease-out;
   }
   .fold.open {
     grid-template-rows: 1fr;
@@ -85,8 +85,16 @@
   }
   .fold > .fold-inner {
     overflow: hidden;
-    
     min-height: 0;
+    transform: translateY(-6px);
+    filter: blur(5px);
+    transition:
+      transform 260ms cubic-bezier(.22, 1, .36, 1),
+      filter 220ms cubic-bezier(.22, 1, .36, 1);
+  }
+  .fold.open > .fold-inner {
+    transform: translateY(0);
+    filter: blur(0);
   }
 
   
@@ -199,6 +207,51 @@
   }
 
   
+  .stage {
+    position: relative;
+    width: 100%;
+    height: var(--stage-h, 158px);
+    overflow: hidden;
+    background: var(--bg-section);
+  }
+  .snap {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: center top;
+    pointer-events: none;
+    user-select: none;
+  }
+  .stage.contain .snap {
+    object-fit: contain;
+    object-position: center;
+    padding: 14px;
+  }
+  .snap-base {
+    filter: grayscale(1) brightness(0.76) contrast(0.92) blur(1.2px);
+    opacity: 0.58;
+  }
+  html.figma-light .snap-base {
+    filter: grayscale(1) brightness(1.04) contrast(0.86) blur(1.2px);
+    opacity: 0.48;
+  }
+  .snap-color {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(var(--reveal, -15%) - 10%), transparent calc(var(--reveal, -15%) + 6%));
+    mask-image: linear-gradient(to right, #000 calc(var(--reveal, -15%) - 10%), transparent calc(var(--reveal, -15%) + 6%));
+  }
+  .curtain-bar {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 1.5px;
+    width: 0;
+    background: var(--accent);
+    transition: width 180ms var(--ease-out);
+    pointer-events: none;
+  }
+
   .foot {
     padding: 8px var(--pad-x) 12px;
     border-top: 1px solid var(--hairline);
@@ -207,6 +260,10 @@
   #app.compact .foot {
     border-top-color: transparent;
     padding-top: 2px;
+  }
+  #app.exporting .foot {
+    border-top-color: transparent;
+    padding: 6px var(--pad-x) 8px;
   }
 
   #go {
@@ -232,7 +289,19 @@
   }
   #go:disabled { background: var(--off); color: var(--off-fg); cursor: default; transform: none; }
 
-  #go[data-tone="running"] { background: var(--accent-track); cursor: progress; }
+  #go[data-tone="running"] {
+    background: transparent;
+    box-shadow: none;
+    border-radius: 0;
+    color: var(--ink);
+    cursor: progress;
+  }
+  #go[data-tone="running"] .btn-row.has-meta {
+    padding: 0;
+  }
+  #go[data-tone="running"] .meta {
+    color: var(--ink-3);
+  }
   #go[data-tone="saved"]   { background: var(--ok); cursor: default; animation: confirmPop .36s var(--spring); }
   #go[data-tone="failed"]  { background: var(--err); animation: errShake .32s var(--ease-out); }
 
@@ -254,7 +323,7 @@
     inset: 0 auto 0 0;
     width: 0;
     background: var(--accent);
-    transition: width 160ms linear;
+    transition: width 180ms var(--ease-out);
     pointer-events: none;
   }
   #go:not([data-tone="running"]) .fill { width: 0 !important; transition: none; }
@@ -267,15 +336,36 @@
     to   { left: 100%; }
   }
 
-  .label {
+  .btn-row {
     position: relative;
     z-index: 1;
-    display: inline-block;
-    animation: labelIn var(--t-fast) var(--ease-out);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    padding: 0 10px;
   }
-  @keyframes labelIn {
-    from { opacity: 0; transform: translateY(3px); }
-    to   { opacity: 1; transform: translateY(0); }
+  .btn-row.has-meta {
+    justify-content: space-between;
+  }
+  .verb {
+    display: inline-block;
+    animation: verbIn 160ms var(--ease-out);
+  }
+  .meta {
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .btn-row:not(.has-meta) .meta {
+    display: none;
+  }
+  #go[data-tone="saved"] .meta {
+    color: rgba(255, 255, 255, 0.8);
+  }
+  @keyframes verbIn {
+    from { opacity: 0; transform: translateY(4px); filter: blur(3px); }
+    to   { opacity: 1; transform: translateY(0); filter: blur(0); }
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -303,10 +393,23 @@
     </div>
   </div>
 
+  <div class="fold" id="stagefold">
+    <div class="fold-inner">
+      <div class="stage" id="stage">
+        <img class="snap snap-base" id="snapbase" alt="">
+        <img class="snap snap-color" id="snapcolor" alt="">
+        <div class="curtain-bar" id="curtainbar"></div>
+      </div>
+    </div>
+  </div>
+
   <footer class="foot">
     <button id="go" type="button" data-tone="idle">
       <span class="fill" id="fill"></span>
-      <span class="label" id="label">Export document</span>
+      <span class="btn-row" id="btnrow">
+        <span class="verb" id="verb">Export document</span>
+        <span class="meta" id="meta"></span>
+      </span>
     </button>
   </footer>
 </div>

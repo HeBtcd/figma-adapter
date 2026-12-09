@@ -1,4 +1,4 @@
-import { FRAME, initial, reduce, chrome } from './panel.js';
+import { FRAME, STAGE_HEIGHT, initial, reduce, chrome } from './panel.js';
 import { zipStore, b64ToBytes } from './zip.js';
 import { parsePaste, fileKeyOf } from './paste.js';
 
@@ -8,19 +8,30 @@ const selbarEl = document.getElementById('selbar');
 const seltxtEl = document.getElementById('seltxt');
 const basketfoldEl = document.getElementById('basketfold');
 const browsEl = document.getElementById('brows');
+const stagefoldEl = document.getElementById('stagefold');
+const stageEl = document.getElementById('stage');
+const snapbaseEl = document.getElementById('snapbase');
+const snapcolorEl = document.getElementById('snapcolor');
+const curtainbarEl = document.getElementById('curtainbar');
 const go = document.getElementById('go');
 const fill = document.getElementById('fill');
-let labelEl = document.getElementById('label');
+const btnrowEl = document.getElementById('btnrow');
+const metaEl = document.getElementById('meta');
+let verbEl = document.getElementById('verb');
 
 for (const [k, v] of Object.entries(FRAME)) {
   document.documentElement.style.setProperty('--' + (k === 'pad' ? 'pad-x' : k), v + 'px');
 }
+document.documentElement.style.setProperty('--stage-h', STAGE_HEIGHT + 'px');
 
 const SAVED_MS = 1500;
 const REMOVE_MS = 150;
 
 let panel = initial;
-let lastKind = null;
+let lastVerb = null;
+let targetRatio = 0;
+let smoothRatio = 0;
+let revealRaf = 0;
 const docImages = new Map();
 let keyHint = null;
 
@@ -50,18 +61,64 @@ new ResizeObserver(() => {
   });
 }).observe(app);
 
-function setLabel(text, kind) {
-  if (kind === lastKind && labelEl.textContent === text) return;
-  if (kind === lastKind) {
-    labelEl.textContent = text;
+function applyReveal(ratio) {
+  const pct = (-15 + ratio * 130).toFixed(2) + '%';
+  stageEl.style.setProperty('--reveal', pct);
+  curtainbarEl.style.width = (ratio * 100).toFixed(2) + '%';
+}
+
+function stepReveal() {
+  revealRaf = 0;
+  const diff = targetRatio - smoothRatio;
+  if (Math.abs(diff) <= 0.002) {
+    smoothRatio = targetRatio;
+    applyReveal(smoothRatio);
     return;
   }
-  lastKind = kind;
-  const span = document.createElement('span');
-  span.className = 'label';
-  span.textContent = text;
-  labelEl.replaceWith(span);
-  labelEl = span;
+  smoothRatio += diff * 0.22;
+  applyReveal(smoothRatio);
+  revealRaf = requestAnimationFrame(stepReveal);
+}
+
+function setRevealTarget(ratio, snap = false) {
+  const clamped = Math.max(0, Math.min(1, Number(ratio) || 0));
+  targetRatio = Math.max(targetRatio, clamped);
+  if (snap) {
+    if (revealRaf) { cancelAnimationFrame(revealRaf); revealRaf = 0; }
+    smoothRatio = targetRatio;
+    applyReveal(smoothRatio);
+    return;
+  }
+  if (!revealRaf && typeof requestAnimationFrame === 'function') {
+    revealRaf = requestAnimationFrame(stepReveal);
+  }
+}
+
+function resetStage(hide = true) {
+  if (revealRaf) { cancelAnimationFrame(revealRaf); revealRaf = 0; }
+  targetRatio = 0;
+  smoothRatio = 0;
+  applyReveal(0);
+  if (hide) {
+    stagefoldEl.classList.remove('open');
+    stageEl.classList.remove('contain');
+    snapbaseEl.removeAttribute('src');
+    snapcolorEl.removeAttribute('src');
+  }
+}
+
+function setButtonText(verb, meta) {
+  if (lastVerb !== verb) {
+    lastVerb = verb;
+    const span = document.createElement('span');
+    span.className = 'verb';
+    span.textContent = verb;
+    verbEl.replaceWith(span);
+    verbEl = span;
+  }
+  const metaStr = meta || '';
+  if (metaEl.textContent !== metaStr) metaEl.textContent = metaStr;
+  btnrowEl.classList.toggle('has-meta', Boolean(metaStr));
 }
 
 function removeNode(id, rowEl) {
@@ -144,21 +201,28 @@ function renderControls() {
   const hasBasket = count > 0;
   const fresh = selNodes.filter((nd) => !basket.has(nd.id));
   const hasFresh = fresh.length > 0;
+  const exporting = panel.k === 'running' || panel.k === 'saved';
 
-  selfoldEl.classList.toggle('open', hasFresh);
+  selfoldEl.classList.toggle('open', !exporting && hasFresh);
   if (hasFresh) {
     seltxtEl.textContent = fresh.length + ' selected ' + (fresh.length === 1 ? 'layer' : 'layers');
     selbarEl.title = 'Add to the export basket (or paste with ' + MOD + '+V)';
   }
 
-  basketfoldEl.classList.toggle('open', hasBasket);
-  app.classList.toggle('compact', !hasBasket && !hasFresh);
+  basketfoldEl.classList.toggle('open', !exporting && hasBasket);
+  app.classList.toggle('exporting', panel.k === 'running');
+  app.classList.toggle('compact', exporting ? panel.k === 'saved' : (!hasBasket && !hasFresh));
 
   const c = chrome(panel, count);
-  setLabel(c.label, panel.k);
+  setButtonText(c.verb, c.meta);
+  if (c.ratio !== null) {
+    setRevealTarget(c.ratio);
+  }
 
   go.disabled = c.disabled;
   go.dataset.tone = c.tone;
+  if (c.phase) go.dataset.phase = c.phase;
+  else delete go.dataset.phase;
   go.title = c.hint;
   fill.classList.toggle('sweep', c.sweep);
   fill.style.width = c.fill;
@@ -178,6 +242,7 @@ function dispatch(ev) {
 
 function fail(error) {
   console.error(error);
+  resetStage(true);
   if (panel.k === 'running') dispatch({ type: 'fail', error });
   else panel = { k: 'failed', error };
   renderControls();
@@ -187,23 +252,37 @@ function fail(error) {
 function save(value) {
   const enc = new TextEncoder();
   const files = [{ name: 'design.json', data: enc.encode(JSON.stringify(value)) }];
-  for (const [path, b64] of docImages) files.push({ name: path, data: b64ToBytes(b64) });
+  for (const [path, data] of docImages) files.push({ name: path, data });
   docImages.clear();
 
-  const url = URL.createObjectURL(zipStore(files));
+  const blob = zipStore(files);
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
   a.download = 'roundtrip-doc-' + new Date().toISOString().replace(/[:.]/g, '-') + '.zip';
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 20000);
+  return blob.size;
 }
 
 window.onmessage = (e) => {
   const m = e.data && e.data.pluginMessage;
   if (!m) return;
   try {
+    if (m.type === 'snapshot') {
+      if (m.b64) {
+        const uri = 'data:image/png;base64,' + m.b64;
+        snapbaseEl.src = uri;
+        snapcolorEl.src = uri;
+        const ar = m.height > 0 ? m.width / m.height : 1;
+        const useContain = Math.max(m.width || 0, m.height || 0) < 160 || ar < 0.9 || ar > 2.6;
+        stageEl.classList.toggle('contain', useContain);
+        if (panel.k === 'running') stagefoldEl.classList.add('open');
+      }
+      return;
+    }
     if (m.type === 'image') {
-      docImages.set(m.path, m.b64);
+      docImages.set(m.path, b64ToBytes(m.b64));
       return;
     }
     if (m.type === 'selection') {
@@ -221,12 +300,33 @@ window.onmessage = (e) => {
       render();
       return;
     }
-    if (m.type === 'progress') return dispatch({ type: 'progress', done: m.done, total: m.total });
+    if (m.type === 'progress') {
+      dispatch({
+        type: 'progress',
+        phase: m.phase,
+        done: m.done,
+        total: m.total,
+        weightDone: m.weightDone,
+        weightTotal: m.weightTotal,
+      });
+      return;
+    }
     if (m.type !== 'doc') return;
     if (!m.ok) return fail(m.error);
-    save(m.value);
-    dispatch({ type: 'done' });
-    setTimeout(() => dispatch({ type: 'settle' }), SAVED_MS);
+    setRevealTarget(1, true);
+    dispatch({ type: 'progress', phase: 'pack', done: 0, total: 1, weightDone: 1, weightTotal: 1 });
+    const finishPack = () => {
+      try {
+        const bytes = save(m.value);
+        resetStage(true);
+        dispatch({ type: 'done', bytes });
+        setTimeout(() => dispatch({ type: 'settle' }), SAVED_MS);
+      } catch (err) {
+        fail(String((err && err.stack) || err));
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(finishPack);
+    else finishPack();
   } catch (err) {
     fail(String((err && err.stack) || err));
   }
@@ -234,6 +334,7 @@ window.onmessage = (e) => {
 
 function start(nodeIds) {
   docImages.clear();
+  resetStage(true);
   dispatch({ type: 'start' });
   const msg = { type: 'export', nodeIds, fileKey: keyHint };
   if (!nodeIds) msg.scope = 'document';

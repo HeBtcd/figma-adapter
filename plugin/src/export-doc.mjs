@@ -58,16 +58,50 @@ globalThis.__rtJob = async function (figma, options = {}) {
 
   const onProgress = typeof globalThis.__rtOnProgress === "function" ? globalThis.__rtOnProgress : null;
   const onImageRaw = typeof globalThis.__rtOnImage === "function" ? globalThis.__rtOnImage : null;
+  const onSnapshot = typeof globalThis.__rtOnSnapshot === "function" ? globalThis.__rtOnSnapshot : null;
+  // Image byte read (~getBytesAsync) relative to GPU raster/preview readback (~exportAsync = 1.0).
+  const IMAGE_UNIT_WEIGHT = 0.2;
+  // Cooperative 12ms time slice keeps QuickJS under a 16.6ms 60fps frame budget during heavy scans.
+  const YIELD_BUDGET_MS = 12;
+  let lastYield = Date.now();
+  const maybeYield = async () => {
+    if (typeof setTimeout !== "function") return;
+    const now = Date.now();
+    if (now - lastYield < YIELD_BUDGET_MS) return;
+    await new Promise((r) => setTimeout(r, 0));
+    lastYield = Date.now();
+  };
   let done = 0;
   let total = 0;
-  const progress = () => { if (onProgress) onProgress(done, total); };
+  let phase = "scan";
+  let stageDone = 0;
+  let stageTotal = 0;
+  let weightDone = 0;
+  let weightTotal = 0;
+  const progress = (label = "") => {
+    if (onProgress) {
+      onProgress(done, total, {
+        phase,
+        done: stageDone,
+        total: stageTotal,
+        weightDone,
+        weightTotal,
+        ...(label ? { label } : {}),
+      });
+    }
+  };
+  const enterPhase = (nextPhase, nextTotal = 0) => {
+    phase = nextPhase;
+    stageDone = 0;
+    stageTotal = nextTotal;
+    progress();
+  };
   const emitImage = (imageFiles, path, b64) => {
     if (onImageRaw) onImageRaw(path, b64);
     else imageFiles.push({ path, b64 });
   };
 
   const sizeOf = (n) => 1 + (n.type === "INSTANCE" ? 0 : (n.children ?? []).reduce((a, c) => a + sizeOf(c), 0));
-  const previewsOf = (n) => (n.type === "COMPONENT" ? 1 : 0) + (n.type === "INSTANCE" ? 0 : (n.children ?? []).reduce((a, c) => a + previewsOf(c), 0));
 
   const mapColor = (c, a) => (c ? { r: c.r, g: c.g, b: c.b, a: a ?? c.a ?? 1 } : undefined);
   const relative = (p, c) => {
@@ -209,11 +243,28 @@ globalThis.__rtJob = async function (figma, options = {}) {
       }
       return JSON.stringify(o);
     };
-    const memberById = (mc, id) => mc.findOne((x) => x.id === id);
+    const masterMemberIndex = new WeakMap();
+    const memberById = (mc, id) => {
+      if (!mc) return null;
+      let idx = masterMemberIndex.get(mc);
+      if (!idx) {
+        idx = new Map();
+        const indexTree = (node) => {
+          for (const ch of node.children ?? []) {
+            if (ch?.id) idx.set(ch.id, ch);
+            indexTree(ch);
+          }
+        };
+        indexTree(mc);
+        masterMemberIndex.set(mc, idx);
+      }
+      return idx.get(id) ?? null;
+    };
     const queueInstanceRasters = async (inst, mc) => {
       if (options?.disableRaster || !mc) return;
       const walk = async (container, activeMc) => {
         for (const c of container.children ?? []) {
+          await maybeYield();
           if (c.type === "INSTANCE") {
             let nestedMc = null;
             try { nestedMc = await c.getMainComponentAsync(); } catch {}
@@ -751,6 +802,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
 
       const out = [];
       for (const node of inst.findAll(() => true)) {
+        await maybeYield();
         let nestedMc = null;
         if (node.type === "INSTANCE") {
           try { nestedMc = await node.getMainComponentAsync(); } catch (e) { recordUnsupported(node.id, "mainComponent", String((e && e.message) || e)); }
@@ -872,13 +924,49 @@ globalThis.__rtJob = async function (figma, options = {}) {
     const toView = async (n, forMaster) => {
       const d = await toViewRaw(n, forMaster);
       done += 1;
+      if (!forMaster) stageDone += 1;
       progress();
+      await maybeYield();
       return d;
     };
 
     const exportedFlat = [];
     const children = [];
-    for (const input of inputs) {
+    if (onSnapshot) {
+      let snapRoot = null;
+      const preferredId = figma.currentPage?.id;
+      const orderedInputs = preferredId
+        ? [...inputs.filter((inp) => inp.id === preferredId), ...inputs.filter((inp) => inp.id !== preferredId)]
+        : inputs;
+      for (const inp of orderedInputs) {
+        for (const r of inp.roots ?? []) {
+          if (
+            r
+            && r.visible !== false
+            && typeof r.exportAsync === "function"
+            && Number.isFinite(r.width)
+            && Number.isFinite(r.height)
+            && r.width > 0
+            && r.height > 0
+          ) {
+            snapRoot = r;
+            break;
+          }
+        }
+        if (snapRoot) break;
+      }
+      if (snapRoot) {
+        try {
+          const snapW = Math.max(1, Math.min(560, Math.round(snapRoot.width * 2)));
+          const snapBytes = await snapRoot.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: snapW } });
+          onSnapshot(figma.base64Encode(snapBytes), snapRoot.width, snapRoot.height);
+          await maybeYield();
+        } catch {}
+      }
+    }
+    enterPhase("scan", 0);
+    for (let i = 0; i < inputs.length; i += 1) {
+      const input = inputs[i];
       const prunedRoots = pruneOverlappingRoots(input.roots);
       const view = [];
       for (const r of prunedRoots) view.push(await toView(r, false));
@@ -887,14 +975,31 @@ globalThis.__rtJob = async function (figma, options = {}) {
     }
 
     const imageTotal = Object.keys(images).length;
+    const rasterTotal = rasterNodes.length;
+    const exportedRootIds = new Set(exportedFlat.map((r) => r.id));
+    const previewCandidates = new Set();
+    if (wantPreviews) {
+      for (const id of masterNodes.keys()) {
+        if (!exportedRootIds.has(id)) previewCandidates.add(id);
+      }
+      for (const r of exportedFlat) {
+        if (typeof r.exportAsync === "function") previewCandidates.add(r.id);
+      }
+    }
+    const previewTotal = previewCandidates.size;
+    weightDone = 0;
+    weightTotal = IMAGE_UNIT_WEIGHT * imageTotal + rasterTotal + previewTotal;
+
     total += imageTotal;
-    progress();
+    if (imageTotal > 0) enterPhase("images", imageTotal);
     for (const h of Object.keys(images)) {
       const img = figma.getImageByHash(h);
       if (!img) {
         recordUnsupported(h, "image.bytes", "getImageByHash returned null");
         delete images[h];
+        weightDone += IMAGE_UNIT_WEIGHT;
         done += 1;
+        stageDone += 1;
         progress();
         continue;
       }
@@ -904,45 +1009,52 @@ globalThis.__rtJob = async function (figma, options = {}) {
       } catch (e) {
         recordUnsupported(h, "image.bytes", String((e && e.message) || e));
         delete images[h];
+        weightDone += IMAGE_UNIT_WEIGHT;
         done += 1;
+        stageDone += 1;
         progress();
         continue;
       }
       images[h] = `images/${h}${extOf(bytes)}`;
       emitUniqueImage(images[h], figma.base64Encode(bytes));
+      weightDone += IMAGE_UNIT_WEIGHT;
       done += 1;
+      stageDone += 1;
       progress();
     }
 
     const rasters = {};
-    const rasterTotal = rasterNodes.length;
     total += rasterTotal;
-    progress();
+    if (rasterTotal > 0) enterPhase("rasters", rasterTotal);
     for (const entry of rasterNodes) {
       const n = entry.node ?? entry;
       const key = entry.key ?? n.id;
+      const layerName = n.name ?? "";
       let bytes;
       try {
         bytes = await n.exportAsync({ format: "PNG", constraint: { type: "SCALE", value: 2 } });
       } catch (e) {
         recordUnsupported(key, "raster", String((e && e.message) || e));
+        weightDone += 1;
         done += 1;
-        progress();
+        stageDone += 1;
+        progress(layerName);
         continue;
       }
       const p = `rasters/${key.replace(/[:;]/g, "-")}.png`;
       emitUniqueImage(p, figma.base64Encode(bytes));
       rasters[key] = p;
+      weightDone += 1;
       done += 1;
-      progress();
+      stageDone += 1;
+      progress(layerName);
     }
 
     const previews = {};
     if (wantPreviews) {
-      const exportedRootIds = new Set(exportedFlat.map((r) => r.id));
       const previewedIds = new Set();
-      total += [...masterNodes.keys()].filter((id) => !exportedRootIds.has(id)).length + exportedFlat.length;
-      progress();
+      total += previewTotal;
+      if (previewTotal > 0) enterPhase("previews", previewTotal);
       for (const [id, mc] of masterNodes) {
         if (exportedRootIds.has(id) || previewedIds.has(id)) continue;
         previewedIds.add(id);
@@ -951,15 +1063,19 @@ globalThis.__rtJob = async function (figma, options = {}) {
           bytes = await mc.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: Math.max(1, Math.min(480, Math.round(mc.width))) } });
         } catch (e) {
           recordUnsupported(id, "preview", String((e && e.message) || e));
+          weightDone += 1;
           done += 1;
-          progress();
+          stageDone += 1;
+          progress(mc.name ?? "");
           continue;
         }
         const path = `previews/${id.replace(/[:;]/g, "-")}.png`;
         emitUniqueImage(path, figma.base64Encode(bytes));
         previews[id] = path;
+        weightDone += 1;
         done += 1;
-        progress();
+        stageDone += 1;
+        progress(mc.name ?? "");
       }
       for (const r of exportedFlat) {
         if (previewedIds.has(r.id) || typeof r.exportAsync !== "function") continue;
@@ -969,15 +1085,19 @@ globalThis.__rtJob = async function (figma, options = {}) {
           bytes = await r.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: Math.max(1, Math.min(1920, Math.round(r.width))) } });
         } catch (e) {
           recordUnsupported(r.id, "preview", String((e && e.message) || e));
+          weightDone += 1;
           done += 1;
-          progress();
+          stageDone += 1;
+          progress(r.name ?? "");
           continue;
         }
         const path = `previews/${r.id.replace(/[:;]/g, "-")}.png`;
         emitUniqueImage(path, figma.base64Encode(bytes));
         previews[r.id] = path;
+        weightDone += 1;
         done += 1;
-        progress();
+        stageDone += 1;
+        progress(r.name ?? "");
       }
     }
 
@@ -1082,8 +1202,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
     scope = selected.length ? "selection" : "page";
   }
   const exported = roots.length ? roots : [...figma.currentPage.children];
-  const previewEst = scope === "page" ? 0 : exported.reduce((a, r) => a + previewsOf(r) + 1, 0);
-  total = exported.reduce((a, r) => a + sizeOf(r), 0) + previewEst;
+  total = exported.reduce((a, r) => a + sizeOf(r), 0);
   progress();
   const input = { id: figma.currentPage.id, name: figma.currentPage.name, roots: exported };
   const r = await extractScope([input], scope !== "page");
