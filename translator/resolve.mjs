@@ -743,7 +743,7 @@ export function resolveDesign(designInput) {
       if (manualDeep && manualDeep !== ovByAddr.get(n.id)) applyPatch(n, manualDeep, n.id.split(";").pop());
       (n.children ?? []).forEach(w);
     })({ children: inst.children ?? [] });
-    const derived = inst.derivedSymbolData ?? kn?.derivedSymbolData ?? [];
+    const derived = inst.derivedSymbolData ?? kn?.derivedSymbolData ?? inst.symbolData?.derivedSymbolData ?? kn?.symbolData?.derivedSymbolData ?? [];
     if (derived.length) {
       const here = new Map([[inst.id, inst]]);
       (function index(n) {

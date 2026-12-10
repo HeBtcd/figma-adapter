@@ -714,3 +714,98 @@ test("resolveDesign exposes lossless provenance (ovByAddr, componentPropAssignme
     extraChildIds: ["1:999"],
   });
 });
+
+test("resolveDesign applies derivedSymbolData geometry cleanly separate from symbolOverrides provenance", () => {
+  const g = (sessionID, localID) => ({ sessionID, localID });
+  const ident = { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 };
+  const designDoc = {
+    name: "DerivedLayoutTest",
+    document: {
+      id: "0:0",
+      type: "DOCUMENT",
+      name: "DerivedLayoutTest",
+      children: [
+        {
+          id: "0:2",
+          type: "CANVAS",
+          name: "Internal Only Canvas",
+          internalOnly: true,
+          children: [
+            {
+              id: "10:1",
+              type: "SYMBOL",
+              name: "Key",
+              size: { x: 100, y: 100 },
+              transform: ident,
+              children: [
+                {
+                  id: "10:2",
+                  type: "FRAME",
+                  name: "KeyInner",
+                  size: { x: 100, y: 100 },
+                  transform: { m00: 1, m01: 0, m02: 10, m10: 0, m11: 1, m12: 20 },
+                },
+              ],
+            },
+            {
+              id: "20:1",
+              type: "SYMBOL",
+              name: "Bar",
+              size: { x: 300, y: 64 },
+              transform: ident,
+              children: [
+                { id: "20:2", type: "INSTANCE", name: "Left", componentId: "10:1", visible: true, size: { x: 44, y: 44 }, transform: { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 10 } },
+                { id: "20:3", type: "FRAME", name: "Mid", visible: true, size: { x: 120, y: 64 }, transform: { m00: 1, m01: 0, m02: 60, m10: 0, m11: 1, m12: 0 } },
+                { id: "20:4", type: "FRAME", name: "Right", visible: true, size: { x: 80, y: 64 }, transform: { m00: 1, m01: 0, m02: 196, m10: 0, m11: 1, m12: 0 } },
+              ],
+            },
+          ],
+        },
+        {
+          id: "0:1",
+          type: "CANVAS",
+          name: "Page 1",
+          children: [
+            {
+              id: "1:1",
+              type: "INSTANCE",
+              name: "BarInst",
+              componentId: "20:1",
+              size: { x: 140, y: 64 },
+              transform: ident,
+              symbolData: {
+                symbolID: g(20, 1),
+                symbolOverrides: [
+                  { guidPath: { guids: [g(20, 3)] }, visible: false },
+                ],
+              },
+              derivedSymbolData: [
+                { guidPath: { guids: [g(20, 2), g(10, 2)] }, size: { x: 44, y: 44 }, transform: { m00: 1, m01: 0, m02: 4.4, m10: 0, m11: 1, m12: 8.8 } },
+                { guidPath: { guids: [g(20, 4)] }, transform: { m00: 1, m01: 0, m02: 60, m10: 0, m11: 1, m12: 0 } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    images: {},
+  };
+
+  const resolved = resolveDesign(designDoc);
+  const prov = resolved._resolve.provenance;
+  const bar = resolved.document.children.find((c) => c.id === "0:1").children.find((c) => c.id === "1:1");
+  const left = bar.children.find((c) => c.id === "I1:1;20:2");
+  const right = bar.children.find((c) => c.id === "I1:1;20:4");
+  const keyInner = left.children.find((c) => c.id === "I1:1;I20:2;10:2");
+
+  // 1. Derived geometry applied from derivedSymbolData without polluting symbolOverrides provenance
+  assert.deepEqual(keyInner.size, { x: 44, y: 44 });
+  assert.equal(keyInner.transform.m02, 4.4);
+  assert.equal(keyInner.transform.m12, 8.8);
+  assert.equal(right.transform.m02, 60);
+  assert.ok(prov.derivedOf["I1:1;I20:2;10:2"]?.fields.includes("size"));
+  assert.ok(prov.derivedOf["I1:1;20:4"]?.fields.includes("transform"));
+  assert.equal(prov.ovByAddr["I1:1;I20:2;10:2"], undefined);
+  assert.equal(prov.ovByAddr["I1:1;20:4"], undefined);
+  assert.ok(prov.ovByAddr["I1:1;20:3"]?.fields.includes("visible"));
+});

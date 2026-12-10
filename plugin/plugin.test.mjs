@@ -1230,3 +1230,114 @@ test("plugin/src/export-doc.mjs emits early real snapshot and monotonic locked-w
   assert.equal(events[events.length - 1].hw, 1, "final locked work ratio reaches 1.0");
   assert.ok(events.some((e) => Math.abs(e.weightTotal - 4.2) < 1e-9), "locked weightTotal = 0.2*1 + 2 rasters + 2 previews");
 });
+
+test("plugin/src/export-doc.mjs exports full derivedSymbolData without polluting symbolOverrides", async () => {
+  const mixed = Symbol("mixed");
+  const ident = [[1, 0, 0], [0, 1, 0]];
+  const shift = (x, y) => [[1, 0, x], [0, 1, y]];
+  const wire = (n) => {
+    n.findAll = (pred) => (n.children ?? []).flatMap((c) => (pred(c) ? [c, ...c.findAll(pred)] : c.findAll(pred)));
+    n.findOne = (pred) => {
+      for (const c of n.children ?? []) {
+        if (pred(c)) return c;
+        const h = c.findOne(pred);
+        if (h) return h;
+      }
+      return null;
+    };
+    for (const c of n.children ?? []) {
+      c.parent = n;
+      wire(c);
+    }
+    return n;
+  };
+  const iconA = wire({
+    id: "60:1", type: "COMPONENT", name: "IconA", key: "k-ia",
+    width: 100, height: 100, relativeTransform: ident, absoluteTransform: ident,
+    fills: [], strokes: [], children: [],
+  });
+  const iconB = wire({
+    id: "60:2", type: "COMPONENT", name: "IconB", key: "k-ib",
+    width: 100, height: 100, relativeTransform: ident, absoluteTransform: ident,
+    fills: [{ type: "SOLID", color: { r: 0, g: 1, b: 0, a: 1 }, visible: true }],
+    strokes: [], children: [],
+  });
+  const barMaster = wire({
+    id: "61:0", type: "COMPONENT", name: "Bar", key: "k-bar",
+    width: 300, height: 64, relativeTransform: ident, absoluteTransform: ident,
+    fills: [], strokes: [],
+    children: [
+      {
+        id: "61:1", type: "INSTANCE", name: "LeftIcon",
+        width: 44, height: 44, relativeTransform: shift(0, 10), absoluteTransform: shift(0, 10),
+        getMainComponentAsync: async () => iconA, children: [],
+      },
+      {
+        id: "61:2", type: "FRAME", name: "RightBox",
+        width: 80, height: 64, relativeTransform: shift(196, 0), absoluteTransform: shift(196, 0),
+        fills: [], strokes: [], children: [],
+      },
+    ],
+  });
+  const barInst = wire({
+    id: "70:1", type: "INSTANCE", name: "BarInst",
+    width: 200, height: 64, relativeTransform: ident, absoluteTransform: ident,
+    getMainComponentAsync: async () => barMaster,
+    overrides: [
+      { id: "I70:1;61:1", overriddenFields: ["mainComponent"] },
+    ],
+    children: [
+      {
+        id: "I70:1;61:1", type: "INSTANCE", name: "LeftIcon",
+        width: 44, height: 44, relativeTransform: shift(0, 10), absoluteTransform: shift(0, 10),
+        fills: [{ type: "SOLID", color: { r: 0, g: 1, b: 0, a: 1 }, visible: true }],
+        strokes: [],
+        getMainComponentAsync: async () => iconB, children: [],
+      },
+      {
+        id: "I70:1;61:2", type: "FRAME", name: "RightBox",
+        width: 80, height: 64, relativeTransform: shift(60, 0), absoluteTransform: shift(60, 0),
+        fills: [], strokes: [], children: [],
+      },
+      {
+        id: "70:99", type: "FRAME", name: "SlotExtra",
+        width: 10, height: 10, relativeTransform: ident, absoluteTransform: ident,
+        fills: [], strokes: [], children: [],
+      },
+    ],
+  });
+  const page = wire({
+    id: "0:1", type: "PAGE", name: "Page 1",
+    children: [barInst], selection: [barInst],
+  });
+  const figma = {
+    fileKey: "fk-derived",
+    editorType: "figma",
+    mixed,
+    root: { name: "DerivedDoc", children: [page] },
+    currentPage: page,
+    getNodeByIdAsync: async () => null,
+    getImageByHash: () => null,
+    base64Encode: (b) => Buffer.from(b).toString("base64"),
+  };
+  const sandbox = { globalThis: {} };
+  sandbox.globalThis = sandbox;
+  vm.runInNewContext(exportDocSource, sandbox);
+  const doc = JSON.parse(JSON.stringify(await sandbox.globalThis.__rtJob(figma, { disableRaster: true })));
+  const expBar = doc.document.children[0].children.find((n) => n.id === "70:1");
+
+  // Author overrides contain ONLY the swap on 61:1
+  assert.equal(expBar.symbolData.symbolOverrides.length, 1);
+  assert.deepEqual(expBar.symbolData.symbolOverrides[0].overriddenSymbolID, { sessionID: 60, localID: 2 });
+
+  // Derived diffs contain computed geometry for 61:1 (vs swapped iconB 100->44 & transform) and 61:2 (shifted m02 196->60),
+  // WITHOUT duplicating fillPaints from iconB and WITHOUT bogus guids:[] for SlotExtra 70:99.
+  assert.ok(Array.isArray(expBar.derivedSymbolData));
+  assert.ok(!expBar.derivedSymbolData.some((d) => !d.guidPath?.guids?.length));
+  const dLeft = expBar.derivedSymbolData.find((d) => d.guidPath.guids[0].localID === 1);
+  assert.deepEqual(dLeft.size, { x: 44, y: 44 });
+  assert.equal(dLeft.transform.m12, 10);
+  assert.equal(dLeft.fillPaints, undefined);
+  const dRight = expBar.derivedSymbolData.find((d) => d.guidPath.guids[0].localID === 2);
+  assert.equal(dRight.transform.m02, 60);
+});

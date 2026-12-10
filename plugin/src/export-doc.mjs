@@ -800,7 +800,9 @@ globalThis.__rtJob = async function (figma, options = {}) {
       };
       indexMaster(masterView);
 
-      const out = [];
+      const ovOut = [];
+      const derivedOut = [];
+      const baseLen = inst.id.split(";").length;
       for (const node of inst.findAll(() => true)) {
         await maybeYield();
         let nestedMc = null;
@@ -827,38 +829,47 @@ globalThis.__rtJob = async function (figma, options = {}) {
           ),
         );
 
-        const guidPath = { guids: node.id.split(";").slice(1).map(guidOf) };
+        const guidPath = { guids: node.id.split(";").slice(baseLen).map(guidOf) };
+        const shown = membersOf(node);
+        const ovEntry = { guidPath };
         if (hasApiOverrides) {
-          if (!apiFields?.length && !swapped) continue;
-          const shown = membersOf(node);
-          const entry = { guidPath };
-          for (const f of apiFields ?? []) {
-            if (f === "mainComponent" || f === "overriddenSymbolID") continue;
-            for (const wk of OVERRIDE_FIELD_MAP[f] ?? [f]) {
-              if (shown[wk] !== undefined) entry[wk] = shown[wk];
+          if (apiFields?.length || swapped) {
+            for (const f of apiFields ?? []) {
+              if (f === "mainComponent" || f === "overriddenSymbolID") continue;
+              for (const wk of OVERRIDE_FIELD_MAP[f] ?? [f]) {
+                if (shown[wk] !== undefined) ovEntry[wk] = shown[wk];
+              }
             }
+            if (swapped) ovEntry.overriddenSymbolID = guidOf(nestedMc.id);
+            if (Object.keys(ovEntry).length > 1) ovOut.push(ovEntry);
           }
-          if (swapped) entry.overriddenSymbolID = guidOf(nestedMc.id);
-          if (Object.keys(entry).length > 1) out.push(entry);
+          const compareTarget = swapped && nestedMc ? (masters.get(nestedMc.id) ?? masterChild) : masterChild;
+          if (compareTarget && guidPath.guids.length) {
+            const derivedEntry = { guidPath };
+            for (const [k, v] of Object.entries(shown)) {
+              if (k === "fillGeometry" && (!Array.isArray(v) || !v.length)) continue;
+              if (Object.prototype.hasOwnProperty.call(ovEntry, k)) continue;
+              if (JSON.stringify(v) !== JSON.stringify(compareTarget[k])) derivedEntry[k] = v;
+            }
+            if (Object.keys(derivedEntry).length > 1) derivedOut.push(derivedEntry);
+          }
         } else {
-          const shown = membersOf(node);
-          const entry = { guidPath };
           if (masterChild) {
             for (const [k, v] of Object.entries(shown)) {
               if (k === "fillGeometry" && (!Array.isArray(v) || !v.length)) continue;
-              if (JSON.stringify(v) !== JSON.stringify(masterChild[k])) entry[k] = v;
+              if (JSON.stringify(v) !== JSON.stringify(masterChild[k])) ovEntry[k] = v;
             }
           } else {
             for (const [k, v] of Object.entries(shown)) {
               if (k === "fillGeometry" && (!Array.isArray(v) || !v.length)) continue;
-              entry[k] = v;
+              ovEntry[k] = v;
             }
           }
-          if (swapped) entry.overriddenSymbolID = guidOf(nestedMc.id);
-          if (Object.keys(entry).length > 1) out.push(entry);
+          if (swapped) ovEntry.overriddenSymbolID = guidOf(nestedMc.id);
+          if (Object.keys(ovEntry).length > 1) ovOut.push(ovEntry);
         }
       }
-      return out;
+      return { ov: ovOut, derived: derivedOut };
     };
 
     const toViewRaw = async (n, forMaster) => {
@@ -899,11 +910,12 @@ globalThis.__rtJob = async function (figma, options = {}) {
         }
         d.componentId = mc.id;
         await needMaster(mc, n);
-        const ov = await overridesOf(n, mc);
+        const { ov, derived } = await overridesOf(n, mc);
         const symbolData = {};
         if (ov.length) symbolData.symbolOverrides = ov;
         if (typeof d.uniformScaleFactor === "number") symbolData.uniformScaleFactor = d.uniformScaleFactor;
         if (Object.keys(symbolData).length) d.symbolData = symbolData;
+        if (derived.length) d.derivedSymbolData = derived;
         if (hasStructuralDiff(masters.get(mc.id), n) && Array.isArray(n.children) && n.children.length) {
           total += n.children.reduce((a, c) => a + sizeOf(c), 0);
           d.children = [];

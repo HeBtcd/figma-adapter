@@ -5,7 +5,7 @@ import "./export-doc.mjs";
 const MAX_H = 227;
 const NODE_CAP = 500;
 
-figma.showUI(__UI_HTML__, { width: FRAME.width, height: HEIGHT, title: "Roundtrip Export", themeColors: true });
+figma.showUI(__UI_HTML__, { width: FRAME.width, height: HEIGHT, title: "Figma Unity Roundtrip", themeColors: true });
 
 const reportError = (ctx, e) => {
   const msg = String((e && e.message) || e);

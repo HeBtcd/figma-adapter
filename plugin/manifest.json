@@ -1,5 +1,5 @@
 {
-  "name": "Roundtrip Export",
+  "name": "Figma Unity Roundtrip",
   "id": "roundtrip-export",
   "api": "1.0.0",
   "main": "code.js",

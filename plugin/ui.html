@@ -241,11 +241,22 @@
     -webkit-mask-image: linear-gradient(to right, #000 calc(var(--reveal, -15%) - 10%), transparent calc(var(--reveal, -15%) + 6%));
     mask-image: linear-gradient(to right, #000 calc(var(--reveal, -15%) - 10%), transparent calc(var(--reveal, -15%) + 6%));
   }
+  .stage::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 4px;
+    background: var(--hairline);
+    pointer-events: none;
+  }
   .curtain-bar {
     position: absolute;
     left: 0;
     bottom: 0;
-    height: 1.5px;
+    z-index: 1;
+    height: 4px;
     width: 0;
     background: var(--accent);
     transition: width 180ms var(--ease-out);
