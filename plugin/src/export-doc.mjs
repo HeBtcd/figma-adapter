@@ -111,8 +111,6 @@ export async function exportDocument(figma, options = {}) {
     checkCancelled();
     lastYield = Date.now();
   };
-  let done = 0;
-  let total = 0;
   let phase = "scan";
   let stageDone = 0;
   let stageTotal = 0;
@@ -120,7 +118,7 @@ export async function exportDocument(figma, options = {}) {
   let weightTotal = 0;
   const progress = (label = "") => {
     if (onProgress) {
-      onProgress(done, total, {
+      onProgress({
         phase,
         done: stageDone,
         total: stageTotal,
@@ -140,8 +138,6 @@ export async function exportDocument(figma, options = {}) {
     if (onImageRaw) onImageRaw(path, b64);
     else imageFiles.push({ path, b64 });
   };
-
-  const sizeOf = (n) => 1 + (n.type === "INSTANCE" && !expandInstances ? 0 : (n.children ?? []).reduce((a, c) => a + sizeOf(c), 0));
 
   const mapColor = (c, a) => (c ? { r: c.r, g: c.g, b: c.b, a: a ?? c.a ?? 1 } : undefined);
   const relative = (p, c) => {
@@ -917,7 +913,6 @@ export async function exportDocument(figma, options = {}) {
 
     const needMaster = async (mc, inst) => {
       if (!masters.has(mc.id)) {
-        total += sizeOf(mc);
         const view = await toView(mc, true);
         masters.set(mc.id, view);
         masterNodes.set(mc.id, mc);
@@ -1081,7 +1076,6 @@ export async function exportDocument(figma, options = {}) {
         if (Object.keys(symbolData).length) d.symbolData = symbolData;
         if (derived.length) d.derivedSymbolData = derived;
         if (hasStructuralDiff(masters.get(mc.id), n) && Array.isArray(n.children) && n.children.length) {
-          total += n.children.reduce((a, c) => a + sizeOf(c), 0);
           d.children = [];
           for (const c of n.children) d.children.push(await toView(c, forMaster));
         } else {
@@ -1099,7 +1093,6 @@ export async function exportDocument(figma, options = {}) {
 
     const toView = async (n, forMaster) => {
       const d = await toViewRaw(n, forMaster);
-      done += 1;
       if (!forMaster) stageDone += 1;
       progress();
       await maybeYield();
@@ -1112,7 +1105,11 @@ export async function exportDocument(figma, options = {}) {
     const MAX_STAGE_SNAPSHOTS = 4;
     const SINGLE_SNAP_MAX_W = 560;
     const MULTI_SNAP_MAX_W = 280;
-    if (onSnapshot) {
+    // Snapshots render independent input roots: float the batch so scan starts immediately,
+    // and join it right after traversal. Errors inside are per-item; the outer catch only
+    // sees cancellation, which the scan side reports on its own.
+    const snapDone = (async () => {
+      if (!onSnapshot) return;
       const snapRoots = [];
       const seenSnapIds = new Set();
       const preferredId = figma.currentPage?.id;
@@ -1139,27 +1136,28 @@ export async function exportDocument(figma, options = {}) {
         }
         if (snapRoots.length >= MAX_STAGE_SNAPSHOTS) break;
       }
-      if (snapRoots.length > 0) {
-        const maxW = snapRoots.length === 1 ? SINGLE_SNAP_MAX_W : MULTI_SNAP_MAX_W;
-        const snaps = await mapConcurrent(snapRoots, MAX_STAGE_SNAPSHOTS, async (r, i) => {
-          checkCancelled();
-          try {
-            const snapW = Math.max(1, Math.min(maxW, Math.round(r.width * 2)));
-            const snapBytes = await r.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: snapW } });
-            return { b64: figma.base64Encode(snapBytes), w: r.width, h: r.height, i };
-          } catch (err) {
-            if (err && err.cancelled) throw err;
-            recordUnsupported(r.id, "snapshot", errMsg(err));
-            return null;
-          }
-        });
-        for (const s of snaps) {
-          if (!s) continue;
-          checkCancelled();
-          onSnapshot(s.b64, s.w, s.h, { index: s.i, total: snapRoots.length });
+      if (!snapRoots.length) return;
+      const maxW = snapRoots.length === 1 ? SINGLE_SNAP_MAX_W : MULTI_SNAP_MAX_W;
+      const snaps = await mapConcurrent(snapRoots, MAX_STAGE_SNAPSHOTS, async (r, i) => {
+        checkCancelled();
+        try {
+          const snapW = Math.max(1, Math.min(maxW, Math.round(r.width * 2)));
+          const snapBytes = await r.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: snapW } });
+          return { b64: figma.base64Encode(snapBytes), w: r.width, h: r.height, i };
+        } catch (err) {
+          if (err && err.cancelled) throw err;
+          recordUnsupported(r.id, "snapshot", errMsg(err));
+          return null;
         }
+      });
+      for (const s of snaps) {
+        if (!s) continue;
+        checkCancelled();
+        onSnapshot(s.b64, s.w, s.h, { index: s.i, total: snapRoots.length });
       }
-    }
+    })().catch((e) => {
+      if (!e || !e.cancelled) recordUnsupported("snapshots", "snapshot", errMsg(e));
+    });
     enterPhase("scan", 0);
     for (let i = 0; i < inputs.length; i += 1) {
       const input = inputs[i];
@@ -1176,6 +1174,7 @@ export async function exportDocument(figma, options = {}) {
       });
       exportedFlat.push(...prunedRoots);
     }
+    await snapDone;
 
     const imageTotal = disableImages ? 0 : Object.keys(images).length;
     const rasterTotal = rasterNodes.length;
@@ -1193,7 +1192,6 @@ export async function exportDocument(figma, options = {}) {
     weightDone = 0;
     weightTotal = IMAGE_UNIT_WEIGHT * imageTotal + rasterTotal + previewTotal;
 
-    total += imageTotal;
     if (imageTotal > 0) enterPhase("images", imageTotal);
     if (!disableImages) {
       // Batches overlap native byte-fetch latency within a batch while emission order and peak memory stay bounded.
@@ -1201,7 +1199,6 @@ export async function exportDocument(figma, options = {}) {
       const hashes = Object.keys(images);
       const bumpImage = () => {
         weightDone += IMAGE_UNIT_WEIGHT;
-        done += 1;
         stageDone += 1;
         progress();
       };
@@ -1237,7 +1234,6 @@ export async function exportDocument(figma, options = {}) {
     }
 
     const rasters = {};
-    total += rasterTotal;
     if (rasterTotal > 0) enterPhase("rasters", rasterTotal);
     const RASTER_BATCH = 4;
     for (let start = 0; start < rasterNodes.length; start += RASTER_BATCH) {
@@ -1248,7 +1244,6 @@ export async function exportDocument(figma, options = {}) {
         const layerName = n.name ?? "";
         const bump = () => {
           weightDone += 1;
-          done += 1;
           stageDone += 1;
           progress(layerName);
         };
@@ -1275,7 +1270,6 @@ export async function exportDocument(figma, options = {}) {
     const previews = {};
     if (wantPreviews) {
       const previewedIds = new Set();
-      total += previewTotal;
       if (previewTotal > 0) enterPhase("previews", previewTotal);
       const jobs = [];
       for (const [id, mc] of masterNodes) {
@@ -1294,7 +1288,6 @@ export async function exportDocument(figma, options = {}) {
         const batch = await mapConcurrent(jobs.slice(start, start + PREVIEW_BATCH), PREVIEW_BATCH, async (job) => {
           const bump = () => {
             weightDone += 1;
-            done += 1;
             stageDone += 1;
             progress(job.n.name ?? "");
           };
@@ -1390,8 +1383,6 @@ export async function exportDocument(figma, options = {}) {
       if (page !== figma.currentPage && typeof page.loadAsync === "function") await page.loadAsync();
       inputs.push({ id: page.id, name: page.name, page, roots: [...page.children] });
     }
-    total = inputs.reduce((a, input) => a + input.roots.reduce((x, r) => x + sizeOf(r), 0), 0);
-    progress();
     const r = await extractScope(inputs, false);
     return assemble(r, { scope: "document", pages: inputs.map((i) => ({ id: i.id, name: i.name })) });
   }
@@ -1422,8 +1413,6 @@ export async function exportDocument(figma, options = {}) {
     scope = selected.length ? "selection" : "page";
   }
   const exported = roots.length ? roots : [...figma.currentPage.children];
-  total = exported.reduce((a, r) => a + sizeOf(r), 0);
-  progress();
   const input = { id: figma.currentPage.id, name: figma.currentPage.name, page: figma.currentPage, roots: exported };
   const r = await extractScope([input], scope !== "page");
   return assemble(r, { scope });

@@ -262,7 +262,7 @@ test("exportDocument explicit options & non-silent unsupported diagnostics", asy
   const events = [];
   const doc = await exportDocument(figma, {
     payload: { scope: "document", pluginNamespaces: ["testns"] },
-    onProgress: (_d, _t, meta) => events.push(meta.phase),
+    onProgress: (meta) => events.push(meta.phase),
     onSnapshot: () => { throw new Error("should not emit failed snapshot"); },
     isCancelled: () => false,
   });

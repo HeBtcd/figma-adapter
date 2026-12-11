@@ -158,18 +158,20 @@ figma.ui.onmessage = async (rawMsg) => {
         if (isRunCancelled()) return;
         figma.ui.postMessage(withRunId({ type: "image", path, b64 }, clientRunId));
       },
-      onProgress: (done, total, meta) => {
+      onProgress: (meta) => {
         if (isRunCancelled()) return;
         const now = Date.now();
         const phase = meta && meta.phase ? meta.phase : null;
         const phaseChanged = phase !== lastPhase;
+        const done = meta ? meta.done : 0;
+        const total = meta ? meta.total : 0;
         if (!phaseChanged && done !== total && now - lastPost < PROGRESS_THROTTLE_MS) return;
         lastPost = now;
         lastPhase = phase;
         figma.ui.postMessage(withRunId({
           type: "progress",
-          done: meta ? meta.done : done,
-          total: meta ? meta.total : total,
+          done,
+          total,
           ...(phase ? { phase } : {}),
           ...(meta && typeof meta.weightDone === "number" ? { weightDone: meta.weightDone } : {}),
           ...(meta && typeof meta.weightTotal === "number" ? { weightTotal: meta.weightTotal } : {}),

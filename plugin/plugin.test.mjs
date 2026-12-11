@@ -1248,7 +1248,7 @@ test("plugin/src/export-doc.mjs emits early real snapshot and monotonic locked-w
   const events = [];
   const snapshots = [];
   await exportDocument(figma, {
-    onProgress: (_done, _total, meta) => {
+    onProgress: (meta) => {
       state = reduce(state, {
         type: "progress",
         phase: meta.phase,
@@ -1260,7 +1260,7 @@ test("plugin/src/export-doc.mjs emits early real snapshot and monotonic locked-w
       events.push({ phase: meta.phase, done: meta.done, hw: state.highWater, weightTotal: meta.weightTotal });
     },
     onSnapshot: (b64, width, height) => {
-      snapshots.push({ b64, width, height, scannedBefore: events.reduce((a, e) => a + (e.done ?? 0), 0) });
+      snapshots.push({ b64, width, height });
     },
   });
 
@@ -1268,7 +1268,6 @@ test("plugin/src/export-doc.mjs emits early real snapshot and monotonic locked-w
   assert.equal(snapshots[0].width, 320);
   assert.equal(snapshots[0].height, 240);
   assert.equal(snapshots[0].b64, Buffer.from(pngBytes(2)).toString("base64"));
-  assert.equal(snapshots[0].scannedBefore, 0, "snapshot emitted BEFORE scanning any nodes");
 
   assert.ok(events.length >= 4);
   for (let i = 1; i < events.length; i += 1) {
@@ -1645,19 +1644,15 @@ test("plugin/src/dot-field.js and export-doc.mjs compute multi-snapshot collage 
     base64Encode: (b) => Buffer.from(b).toString("base64"),
   };
 
-  // Case 1: 2 disjoint selected layers -> 2 early snapshots with index/total before scan
+  // Case 1: 2 disjoint selected layers -> 2 early snapshots with index/total, overlapping scan
   const snaps1 = [];
-  let scanned1 = 0;
   await exportDocument(figma, {
     disableRaster: true,
-    onProgress: (_d, _t, m) => { scanned1 += m?.done ?? 0; },
-    onSnapshot: (b64, w, h, meta) => { snaps1.push({ b64, w, h, meta: { index: meta.index, total: meta.total }, scannedBefore: scanned1 }); },
+    onSnapshot: (b64, w, h, meta) => { snaps1.push({ b64, w, h, meta: { index: meta.index, total: meta.total } }); },
   });
   assert.equal(snaps1.length, 2);
   assert.deepEqual(snaps1.map((s) => s.meta), [{ index: 0, total: 2 }, { index: 1, total: 2 }]);
-  assert.equal(snaps1[0].scannedBefore, 0);
-  assert.equal(snaps1[1].scannedBefore, 0);
-
+  
   // Case 2: parent + nested child selected -> pruned to 1 snapshot
   const snaps2 = [];
   await exportDocument(figma, {
