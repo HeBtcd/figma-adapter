@@ -116,23 +116,44 @@ export async function exportDocument(figma, options = {}) {
   let stageTotal = 0;
   let weightDone = 0;
   let weightTotal = 0;
-  const progress = (label = "") => {
-    if (onProgress) {
-      onProgress({
-        phase,
-        done: stageDone,
-        total: stageTotal,
-        weightDone,
-        weightTotal,
-        ...(label ? { label } : {}),
-      });
-    }
+  let scanNodes = 0;
+  // Per-phase wall-clock timing: logged once at export end so real-document cost
+  // distribution is measurable in production instead of guessed.
+  const phaseMs = {};
+  let phaseEnteredAt = Date.now();
+  const exportStartedAt = phaseEnteredAt;
+  const closePhase = () => {
+    const now = Date.now();
+    phaseMs[phase] = (phaseMs[phase] ?? 0) + (now - phaseEnteredAt);
+    phaseEnteredAt = now;
+  };
+  // Throttle intermediate progress emission inside the sandbox: the object construction
+  // and call chain cost is per node otherwise, while the UI only needs ~20Hz liveness.
+  const PROGRESS_EMIT_MS = 50;
+  let lastProgressEmit = 0;
+  const progress = (label = "", force = false) => {
+    if (!onProgress) return;
+    const now = Date.now();
+    // Throttle scan only: it emits per node (thousands/sec). Asset phases emit per
+    // completed native render, naturally far below the throttle rate, and their final
+    // events must not be dropped.
+    if (!force && phase === "scan" && now - lastProgressEmit < PROGRESS_EMIT_MS) return;
+    lastProgressEmit = now;
+    onProgress({
+      phase,
+      done: stageDone,
+      total: stageTotal,
+      weightDone,
+      weightTotal,
+      ...(label ? { label } : {}),
+    });
   };
   const enterPhase = (nextPhase, nextTotal = 0) => {
+    closePhase();
     phase = nextPhase;
     stageDone = 0;
     stageTotal = nextTotal;
-    progress();
+    progress("", true);
   };
   const emitImage = (imageFiles, path, b64) => {
     if (onImageRaw) onImageRaw(path, b64);
@@ -167,6 +188,18 @@ export async function exportDocument(figma, options = {}) {
     : ".png";
 
   const extractScope = async (inputs, wantPreviews) => {
+    // getMainComponentAsync is a bridge call repeated for the same nested instance across
+    // scan, overridesOf and queueInstanceRasters: memoize per node object, errors included.
+    const mcCache = new WeakMap();
+    const mainComponentOf = (n) => {
+      if (!mcCache.has(n)) {
+        mcCache.set(n, n.getMainComponentAsync().catch((e) => {
+          recordUnsupported(n.id, "mainComponent", errMsg(e));
+          return null;
+        }));
+      }
+      return mcCache.get(n);
+    };
     const images = {};
     const imageFiles = [];
     const masters = new Map();
@@ -316,7 +349,7 @@ export async function exportDocument(figma, options = {}) {
           await maybeYield();
           if (c.type === "INSTANCE") {
             let nestedMc = null;
-            try { nestedMc = await c.getMainComponentAsync(); } catch (e) { recordUnsupported(c.id, "mainComponent", errMsg(e)); }
+            nestedMc = await mainComponentOf(c);
             if (nestedMc) await walk(c, nestedMc);
             continue;
           }
@@ -954,7 +987,7 @@ export async function exportDocument(figma, options = {}) {
         await maybeYield();
         let nestedMc = null;
         if (node.type === "INSTANCE") {
-          try { nestedMc = await node.getMainComponentAsync(); } catch (e) { recordUnsupported(node.id, "mainComponent", String((e && e.message) || e)); }
+          nestedMc = await mainComponentOf(node);
           if (!nestedMc) {
             recordUnsupported(node.id, "mainComponent", "nested instance has no main component");
           } else {
@@ -1045,7 +1078,7 @@ export async function exportDocument(figma, options = {}) {
           }));
         }
         let mc = null;
-        try { mc = await n.getMainComponentAsync(); } catch (e) { recordUnsupported(n.id, "mainComponent", String((e && e.message) || e)); }
+        mc = await mainComponentOf(n);
         if (expandInstances) {
           if (mc) d.componentId = mc.id;
           else if (!unsupported.some((u) => u.id === n.id && u.member === "mainComponent")) {
@@ -1093,6 +1126,7 @@ export async function exportDocument(figma, options = {}) {
 
     const toView = async (n, forMaster) => {
       const d = await toViewRaw(n, forMaster);
+      scanNodes += 1;
       if (!forMaster) stageDone += 1;
       progress();
       await maybeYield();
@@ -1345,7 +1379,14 @@ export async function exportDocument(figma, options = {}) {
     };
   };
 
-  const assemble = (r, meta) => ({
+  const assemble = (r, meta) => {
+    closePhase();
+    const totalMs = Date.now() - exportStartedAt;
+    const parts = Object.entries(phaseMs).map(([p, ms]) => `${p} ${(ms / 1000).toFixed(1)}s`);
+    try {
+      console.log(`[roundtrip] export timing: ${parts.join(" · ")} · total ${(totalMs / 1000).toFixed(1)}s · ${scanNodes} nodes scanned`);
+    } catch (e) { /* console unavailable: timing is diagnostics only */ }
+    return {
     name: `${rootName ?? "Document"} (plugin export)`,
     document: { id: "0:0", type: "DOCUMENT", name: rootName ?? "Document", children: r.children },
     images: r.images,
@@ -1356,6 +1397,7 @@ export async function exportDocument(figma, options = {}) {
       fileKey,
       fileKeySource,
       capturedAt: new Date().toISOString(),
+      timing: { phases: phaseMs, totalMs, scanNodes },
       ...(Object.keys(metaErrors).length ? { metaErrors } : {}),
       editorType,
       rootName,
@@ -1366,7 +1408,8 @@ export async function exportDocument(figma, options = {}) {
       ...(meta.pages ? { pages: meta.pages } : {}),
     },
     ...(r.imageFiles.length ? { _imageFiles: r.imageFiles } : {}),
-  });
+    };
+  };
 
   if (!fileKey && typeof payload.fileKey === "string" && payload.fileKey) {
     fileKey = payload.fileKey;
