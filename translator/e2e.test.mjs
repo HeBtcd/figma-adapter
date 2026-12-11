@@ -649,16 +649,16 @@ test("resolveDesign exposes lossless provenance (ovByAddr, componentPropAssignme
 
   // 1. propsAreBubbled propagates into BubbledChild (20:2) ONLY, NOT NonBubbledChild (20:3)
   const bubbledText = outer.children.find((c) => c.id === "I1:1;20:2").children[0];
-  assert.equal(bubbledText.id, "I1:1;I20:2;10:2");
+  assert.equal(bubbledText.id, "I1:1;20:2;10:2");
   assert.equal(bubbledText.textData.characters, "BubbledValue");
-  assert.ok(prov.componentPropAssignments["I1:1;I20:2;10:2"]);
-  assert.equal(prov.componentPropAssignments["I1:1;I20:2;10:2"].assignments[0].bubbled, true);
-  assert.equal(prov.componentPropAssignments["I1:1;I20:2;10:2"].assignments[0].value, "BubbledValue");
-  assert.equal(prov.ovByAddr["I1:1;I20:2;10:2"], undefined, "componentPropAssignments kept distinct from ovByAddr");
+  assert.ok(prov.componentPropAssignments["I1:1;20:2;10:2"]);
+  assert.equal(prov.componentPropAssignments["I1:1;20:2;10:2"].assignments[0].bubbled, true);
+  assert.equal(prov.componentPropAssignments["I1:1;20:2;10:2"].assignments[0].value, "BubbledValue");
+  assert.equal(prov.ovByAddr["I1:1;20:2;10:2"], undefined, "componentPropAssignments kept distinct from ovByAddr");
 
   const nonBubbledText = outer.children.find((c) => c.id === "I1:1;20:3").children[0];
   assert.equal(nonBubbledText.textData.characters, "DefaultInner");
-  assert.equal(prov.componentPropAssignments["I1:1;I20:3;10:2"], undefined);
+  assert.equal(prov.componentPropAssignments["I1:1;20:3;10:2"], undefined);
 
   // 2. ovByAddr tracks manual override + raw overriddenFields, separate from derivedOf
   const titleNode = outer.children.find((c) => c.id === "I1:1;20:5");
@@ -684,17 +684,17 @@ test("resolveDesign exposes lossless provenance (ovByAddr, componentPropAssignme
   // 5. superseded preserves old override field values AND swappedFrom/swappedTo, and is excluded from materialized ovByAddr
   assert.equal(resolved._resolve.superseded.length, 1);
   const sup = resolved._resolve.superseded[0];
-  assert.equal(sup.addr, "I1:1;I20:4;10:2");
+  assert.equal(sup.addr, "I1:1;20:4;10:2");
   assert.deepEqual(sup.fields, { textData: { characters: "OldBeforeSwap" }, opacity: 0.7 });
   assert.equal(sup.swappedFrom, "10:1");
   assert.equal(sup.swappedTo, "10:3");
-  assert.equal(prov.ovByAddr["I1:1;I20:4;10:2"], undefined, "superseded unmaterialized addr not duplicated in ovByAddr");
+  assert.equal(prov.ovByAddr["I1:1;20:4;10:2"], undefined, "superseded unmaterialized addr not duplicated in ovByAddr");
 
   // 6. uniformScaleFactor provenance
   assert.equal(prov.uniformScaleFactor["1:1"].scale, 2);
   assert.equal(prov.uniformScaleFactor["1:1"].ownScale, 2);
-  assert.equal(prov.uniformScaleFactor["I1:1;I20:2;10:2"].scale, 2);
-  assert.ok(prov.uniformScaleFactor["I1:1;I20:2;10:2"].scaledFields.includes("fontSize"));
+  assert.equal(prov.uniformScaleFactor["I1:1;20:2;10:2"].scale, 2);
+  assert.ok(prov.uniformScaleFactor["I1:1;20:2;10:2"].scaledFields.includes("fontSize"));
   assert.equal(bubbledText.fontSize, 24);
 
   // 7. styles provenance + textDecorationSkipInk/textAlignHorizontal
@@ -796,16 +796,16 @@ test("resolveDesign applies derivedSymbolData geometry cleanly separate from sym
   const bar = resolved.document.children.find((c) => c.id === "0:1").children.find((c) => c.id === "1:1");
   const left = bar.children.find((c) => c.id === "I1:1;20:2");
   const right = bar.children.find((c) => c.id === "I1:1;20:4");
-  const keyInner = left.children.find((c) => c.id === "I1:1;I20:2;10:2");
+  const keyInner = left.children.find((c) => c.id === "I1:1;20:2;10:2");
 
   // 1. Derived geometry applied from derivedSymbolData without polluting symbolOverrides provenance
   assert.deepEqual(keyInner.size, { x: 44, y: 44 });
   assert.equal(keyInner.transform.m02, 4.4);
   assert.equal(keyInner.transform.m12, 8.8);
   assert.equal(right.transform.m02, 60);
-  assert.ok(prov.derivedOf["I1:1;I20:2;10:2"]?.fields.includes("size"));
+  assert.ok(prov.derivedOf["I1:1;20:2;10:2"]?.fields.includes("size"));
   assert.ok(prov.derivedOf["I1:1;20:4"]?.fields.includes("transform"));
-  assert.equal(prov.ovByAddr["I1:1;I20:2;10:2"], undefined);
+  assert.equal(prov.ovByAddr["I1:1;20:2;10:2"], undefined);
   assert.equal(prov.ovByAddr["I1:1;20:4"], undefined);
   assert.ok(prov.ovByAddr["I1:1;20:3"]?.fields.includes("visible"));
 });

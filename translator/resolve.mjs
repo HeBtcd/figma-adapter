@@ -940,7 +940,27 @@ export function resolveDesign(designInput) {
       provenance,
     },
   };
-  return resolved;
+  // Plugin-compatible chain ids: the plugin API marks only the chain head with "I"
+  // ("I1:2;3:4;5:6"), while resolution internally marks every instance-crossing
+  // segment ("I1:2;I3:4;5:6"). Roundtrip records are built against plugin ids, so
+  // normalize every strict chain-id string in the output. Text content is exempt:
+  // the strict digit/colon grammar cannot collide with real characters, but
+  // characters/name fields are skipped by construction anyway.
+  const CHAIN = /^I\d+:\d+(?:;I?\d+:\d+)+$/;
+  const normChainIds = (v, field) => {
+    if (typeof v === "string") return CHAIN.test(v) && field !== "characters" && field !== "name" ? v.replace(/;I/g, ";") : v;
+    if (Array.isArray(v)) return v.map((x) => normChainIds(x, field));
+    if (v && typeof v === "object") {
+      const out2 = {};
+      for (const [k2, x] of Object.entries(v)) {
+        const nk = CHAIN.test(k2) ? k2.replace(/;I/g, ";") : k2;
+        out2[nk] = normChainIds(x, k2);
+      }
+      return out2;
+    }
+    return v;
+  };
+  return normChainIds(resolved, null);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
