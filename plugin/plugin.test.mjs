@@ -1110,11 +1110,19 @@ test("plugin/src/panel.js enforces locked-weight monotonicity, STAGE_HEIGHT boun
   }
 
   let st = reduce(initial, { type: "start" });
-  st = reduce(st, { type: "progress", phase: "scan", done: 50, total: 0 });
+  st = reduce(st, { type: "progress", phase: "scan", done: 0, total: 0 });
   let ch = chrome(st);
   assert.equal(ch.verb, "Exporting");
   assert.equal(ch.meta, "");
   assert.equal(ch.ratio, null);
+
+  // Scan liveness: the layer counter is the honest no-denominator progress signal during discovery
+  st = reduce(st, { type: "progress", phase: "scan", done: 1, total: 0 });
+  assert.equal(chrome(st).meta, "1 node");
+  st = reduce(st, { type: "progress", phase: "scan", done: 50, total: 0 });
+  ch = chrome(st);
+  assert.equal(ch.meta, "50 nodes");
+  assert.equal(ch.label, "Exporting 50 nodes");
   assert.equal("fill" in ch, false);
   assert.equal("sweep" in ch, false);
   assert.equal(ch.label.includes("·"), false);

@@ -171,7 +171,11 @@ export function chrome(panel, activeCount = 0) {
         ? (panel.phase === "scan" ? null : (panel.highWater ?? 0))
         : (panel.total ? Math.min(0.99, Math.max(0, panel.done / panel.total)) : null);
       const pct = ratio === null ? null : Math.min(99, Math.floor(ratio * 100));
-      const meta = pct !== null && pct > 0 ? `${pct}%` : "";
+      // Scan has no honest denominator (discovery inflates it), so show the live layer count instead of a fake ratio.
+      const scanned = panel.phase === "scan" ? Math.max(0, Number(panel.done) || 0) : 0;
+      const meta = panel.phase === "scan"
+        ? (scanned > 0 ? `${scanned} ${scanned === 1 ? "node" : "nodes"}` : "")
+        : pct !== null && pct > 0 ? `${pct}%` : "";
       const label = meta ? `${verb} ${meta}` : verb;
       return {
         ...base,
