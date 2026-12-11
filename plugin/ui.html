@@ -2,58 +2,99 @@
 <meta charset="utf-8">
 <style>
   :root {
-    --bg: var(--figma-color-bg, #2c2c2c);
-    --bg-hover: var(--figma-color-bg-hover, rgba(255, 255, 255, .06));
-    --bg-pressed: var(--figma-color-bg-pressed, rgba(255, 255, 255, .10));
-    --bg-section: var(--figma-color-bg-secondary, rgba(255, 255, 255, .045));
-    --ink: var(--figma-color-text, rgba(255, 255, 255, .9));
-    --ink-2: var(--figma-color-text-secondary, rgba(255, 255, 255, .5));
-    --ink-3: var(--figma-color-text-tertiary, rgba(255, 255, 255, .3));
-    --hairline: var(--figma-color-border, rgba(255, 255, 255, .08));
+    --bg: var(--figma-color-bg, #19191b);
+    --well: linear-gradient(155deg, rgba(0, 0, 0, .36) 0%, rgba(0, 0, 0, .18) 60%, rgba(255, 255, 255, .025) 100%);
+    --well-shadow: inset 0 1px 2px rgba(0, 0, 0, .35), inset 0 0 0 1px rgba(255, 255, 255, .07), 0 1px 0 rgba(255, 255, 255, .04);
+    --surface: rgba(255, 255, 255, .045);
+    --surface-hover: rgba(255, 255, 255, .085);
+    --surface-active: rgba(255, 255, 255, .13);
+    --line-soft: rgba(255, 255, 255, .09);
+    --line-mid: rgba(255, 255, 255, .16);
+    --ink: var(--figma-color-text, rgba(255, 255, 255, .85));
+    --ink-2: var(--figma-color-text-secondary, rgba(255, 255, 255, .55));
+    --ink-3: var(--figma-color-text-tertiary, rgba(255, 255, 255, .28));
+    --btn-bg: #ededf0;
+    --btn-hover: #ffffff;
+    --btn-fg: #111113;
+    --btn-shadow: inset 0 1px 0 rgba(255, 255, 255, .85), 0 1px 2px rgba(0, 0, 0, .32);
+    --sec-bg: rgba(255, 255, 255, .06);
+    --sec-hover: rgba(255, 255, 255, .12);
+    --sec-shadow: inset 0 1px 0 rgba(255, 255, 255, .08), inset 0 0 0 1px rgba(255, 255, 255, .08);
+    --ok-fg: #30d158;
+    --err-bg: rgba(255, 69, 58, .12);
+    --err-hover: rgba(255, 69, 58, .22);
+    --err-line: rgba(255, 69, 58, .28);
+    --err-fg: #ff6961;
+    --focus-ring: rgba(255, 255, 255, .45);
+    --tip-bg: rgba(38, 38, 40, .92);
+    --tip-fg: rgba(255, 255, 255, .92);
+    --tip-line: rgba(255, 255, 255, .12);
+    --tip-kbd-bg: rgba(255, 255, 255, .14);
+    --kbd-bg: rgba(38, 38, 40, .94);
+    --kbd-fg: rgba(255, 255, 255, .90);
+    --kbd-line: rgba(255, 255, 255, .18);
 
-    --accent: var(--figma-color-bg-brand, #0d99ff);
-    
-    --accent-hover: var(--figma-color-bg-brand-hover, #007be5);
-    --accent-track: var(--figma-color-bg-brand-secondary, #143d59);
-    --on-brand: var(--figma-color-text-onbrand, #fff);
-    --icon-brand: var(--figma-color-icon-brand, #0d99ff);
-    --selected-border: var(--figma-color-border-selected, #0d99ff);
-    --ok: var(--figma-color-bg-success, #14ae5c);
-    --err: var(--figma-color-bg-danger, #f24822);
-    --off: var(--figma-color-bg-disabled, #383838);
-    --off-fg: var(--figma-color-text-disabled, rgba(255, 255, 255, .28));
+    /* Unified micro-interaction transition timing (120ms = ~7 frames @ 60Hz). */
+    --fast: 120ms;
+    --font-native: 12px/16px -apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", system-ui, sans-serif;
+  }
 
-    
-    --ease-out: cubic-bezier(.2, .9, .3, 1);
-    --ease-in: cubic-bezier(.4, 0, 1, 1);
-    --spring: cubic-bezier(.22, 1.25, .36, 1);
-    --t-instant: 75ms;
-    --t-fast: 150ms;
-    --t-mid: 220ms;
-    
-    --row: 28px;
-    --font-native: 11px/16px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  html.figma-light {
+    --well: linear-gradient(155deg, rgba(0, 0, 0, .055) 0%, rgba(0, 0, 0, .025) 60%, rgba(255, 255, 255, .55) 100%);
+    --well-shadow: inset 0 1px 2px rgba(0, 0, 0, .06), inset 0 0 0 1px rgba(0, 0, 0, .08);
+    --surface: rgba(0, 0, 0, .035);
+    --surface-hover: rgba(0, 0, 0, .065);
+    --surface-active: rgba(0, 0, 0, .10);
+    --line-soft: rgba(0, 0, 0, .08);
+    --line-mid: rgba(0, 0, 0, .15);
+    --ink: var(--figma-color-text, rgba(0, 0, 0, .85));
+    --ink-2: var(--figma-color-text-secondary, rgba(0, 0, 0, .50));
+    --ink-3: var(--figma-color-text-tertiary, rgba(0, 0, 0, .28));
+    --btn-bg: #141416;
+    --btn-hover: #000000;
+    --btn-fg: #fafafa;
+    --btn-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), 0 1px 2px rgba(0, 0, 0, .18);
+    --sec-bg: rgba(0, 0, 0, .04);
+    --sec-hover: rgba(0, 0, 0, .08);
+    --sec-shadow: inset 0 0 0 1px rgba(0, 0, 0, .09);
+    --ok-fg: #248a3d;
+    --err-bg: rgba(215, 0, 21, .07);
+    --err-hover: rgba(215, 0, 21, .14);
+    --err-line: rgba(215, 0, 21, .22);
+    --err-fg: #d70015;
+    --focus-ring: rgba(13, 13, 13, .35);
+    --tip-bg: rgba(248, 248, 250, .92);
+    --tip-fg: rgba(0, 0, 0, .85);
+    --tip-line: rgba(0, 0, 0, .10);
+    --tip-kbd-bg: rgba(0, 0, 0, .08);
+    --kbd-bg: rgba(255, 255, 255, .95);
+    --kbd-fg: rgba(0, 0, 0, .82);
+    --kbd-line: rgba(0, 0, 0, .16);
   }
 
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   html, body {
     margin: 0;
+    height: 100%;
     overflow: hidden;
     background: var(--bg);
   }
 
   body {
     font: var(--font-native);
+    letter-spacing: -0.01em;
     color: var(--ink);
     -webkit-font-smoothing: antialiased;
     user-select: none;
     font-variant-numeric: tabular-nums;
   }
 
-  
   #app {
     display: flex;
     flex-direction: column;
+    height: 100%;
+    padding: var(--pad-x);
   }
 
   button {
@@ -64,114 +105,195 @@
     padding: 0;
     cursor: pointer;
   }
-  button:focus-visible,
-  [tabindex="0"]:focus-visible {
-    outline: 1.5px solid var(--selected-border);
-    outline-offset: -1.5px;
-  }
 
-  
-  .fold {
-    display: grid;
-    grid-template-rows: 0fr;
-    opacity: 0;
-    transition:
-      grid-template-rows 260ms cubic-bezier(.22, 1, .36, 1),
-      opacity 180ms ease-out;
-  }
-  .fold.open {
-    grid-template-rows: 1fr;
-    opacity: 1;
-  }
-  .fold > .fold-inner {
-    overflow: hidden;
-    min-height: 0;
-    transform: translateY(-6px);
-    filter: blur(5px);
-    transition:
-      transform 260ms cubic-bezier(.22, 1, .36, 1),
-      filter 220ms cubic-bezier(.22, 1, .36, 1);
-  }
-  .fold.open > .fold-inner {
-    transform: translateY(0);
-    filter: blur(0);
-  }
-
-  
-  .act {
+  /* Single button spec across the entire plugin UI: 28x28px circle */
+  .btn {
+    position: relative;
+    width: var(--btn);
+    height: var(--btn);
+    border-radius: 999px;
     flex: none;
-    width: 24px;
-    height: 24px;
-    border-radius: 4px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    transition:
-      background-color var(--t-fast) var(--ease-out),
-      color var(--t-fast) var(--ease-out),
-      opacity var(--t-fast) var(--ease-out),
-      transform var(--t-instant) var(--ease-out);
+    transition: background-color var(--fast) ease, color var(--fast) ease, transform var(--fast) ease, opacity var(--fast) ease;
   }
-  
-  #selbar {
-    display: flex;
+  .kbd-badge {
+    position: absolute;
+    right: -2px;
+    bottom: -4px;
+    z-index: 5;
+    pointer-events: none;
+    padding: 0 3.5px;
+    height: 14px;
+    border-radius: var(--r-keycap);
+    display: inline-flex;
     align-items: center;
-    gap: 8px;
-    width: 100%;
-    height: var(--row);
-    padding: 0 8px 0 var(--pad-x);
-    background: var(--bg-section);
-    color: var(--ink);
-    text-align: left;
-    transition: background-color var(--t-fast) var(--ease-out);
+    justify-content: center;
+    font: 600 9px/14px inherit;
+    letter-spacing: 0;
+    background: var(--kbd-bg);
+    color: var(--kbd-fg);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .28), inset 0 0 0 1px var(--kbd-line);
+    opacity: 0;
+    transform: scale(.86);
+    transition: opacity var(--fast) ease, transform var(--fast) ease;
   }
-  #selbar:hover { background: var(--bg-hover); }
-  #selbar:active { background: var(--bg-pressed); }
-  #selbar .sel-txt {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  #app.show-keys .btn:not(:disabled) .kbd-badge {
+    opacity: 1;
+    transform: scale(1);
   }
-  #selbar .act { color: var(--icon-brand); }
-  #selbar:hover .act { transform: scale(1.1); }
+  .btn:disabled .kbd-badge {
+    opacity: 0 !important;
+  }
+  .btn:active:not(:disabled) { transform: scale(.90); }
+  .btn:disabled { opacity: .35; cursor: default; transform: none; }
+  .btn:focus-visible {
+    outline: 1.5px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
 
-  
+  .btn-primary {
+    background: var(--btn-bg);
+    color: var(--btn-fg);
+    box-shadow: var(--btn-shadow);
+  }
+  .btn-primary:hover:not(:disabled) { background: var(--btn-hover); }
+
+  .btn-sec {
+    background: var(--sec-bg);
+    color: var(--ink);
+    box-shadow: var(--sec-shadow);
+  }
+  .btn-sec:hover:not(:disabled) { background: var(--sec-hover); }
+
+  .btn-ghost {
+    background: transparent;
+    color: var(--ink-2);
+  }
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--surface-active);
+    color: var(--ink);
+  }
+
+  .btn-err {
+    background: transparent;
+    color: inherit;
+    opacity: .76;
+  }
+  .btn-err:hover:not(:disabled) {
+    background: var(--err-hover);
+    opacity: 1;
+  }
+
+  .qrow:focus-visible {
+    outline: 1.5px solid var(--focus-ring);
+    outline-offset: -1.5px;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .body-acc {
+    position: relative;
+    flex: none;
+    height: 0;
+    overflow: hidden;
+  }
+  .acc-layer {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  .queue-well {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: calc(100% - var(--gap));
+    border-radius: var(--r-outer);
+    padding: var(--well-pad);
+    margin-bottom: var(--gap);
+    overflow: hidden;
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line-soft);
+  }
+
   .list-scroll {
-    max-height: calc(var(--row) * 5.5);
-    overflow-y: auto;
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: var(--list-max-h);
+    overflow-y: hidden;
     overscroll-behavior: contain;
+    scrollbar-width: none;
   }
-  .list-scroll.more {
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent 100%);
+  .list-scroll.is-scrollable {
+    overflow-y: auto;
   }
-  .list-scroll::-webkit-scrollbar { width: 4px; }
-  .list-scroll::-webkit-scrollbar-thumb {
-    background: var(--hairline);
+  .list-scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .scroll-thumb {
+    position: absolute;
+    top: var(--well-pad);
+    right: 2px;
+    width: 3px;
+    height: 0;
     border-radius: 999px;
+    background: var(--line-mid);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--fast) ease;
+  }
+  .queue-well.has-scroll:hover .scroll-thumb,
+  .queue-well.has-scroll.is-scrolling .scroll-thumb {
+    opacity: 1;
+  }
+  .list-scroll.top-more {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 var(--half-row));
+  }
+  .list-scroll.bot-more {
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--half-row)), transparent 100%);
+  }
+  .list-scroll.top-more.bot-more {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 var(--half-row), #000 calc(100% - var(--half-row)), transparent 100%);
   }
 
-  .brow {
+  .qrow {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--gap);
     height: var(--row);
-    padding: 0 8px 0 var(--pad-x);
-    animation: rowIn var(--t-fast) var(--ease-out) both;
-    transition:
-      background-color var(--t-instant) var(--ease-out),
-      opacity var(--t-fast) var(--ease-in),
-      height var(--t-fast) var(--ease-in),
-      transform var(--t-fast) var(--ease-in);
+    border-radius: var(--r-inner);
+    padding: 0 var(--gap);
+    cursor: pointer;
+    transition: background-color var(--fast) ease;
   }
-  @keyframes rowIn {
-    from { opacity: 0; transform: translateY(-3px); }
-    to   { opacity: 1; transform: translateY(0); }
+  .qrow:hover,
+  .qrow:focus-within {
+    background: var(--surface-hover);
   }
-  .brow:hover { background: var(--bg-hover); }
-
-  .brow .nm {
+  .qrow.is-dup {
+    background: var(--surface-active);
+    box-shadow: inset 0 0 0 1px var(--line-mid);
+  }
+  .qrow .nm {
     flex: 1;
     min-width: 0;
     overflow: hidden;
@@ -179,250 +301,399 @@
     white-space: nowrap;
     color: var(--ink);
   }
-  .brow .pgn {
-    flex: 0 1 30%;
-    min-width: 0;
+  .qrow .pgn {
+    display: none;
+    flex: 0 1 32%;
+    min-width: 24px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--ink-3);
-    font-size: 10px;
+    font-size: 11px;
     text-align: right;
+    transition: opacity var(--fast) ease;
   }
-  .brow .x {
-    color: var(--ink-2);
-    opacity: 0;
+  .list-scroll.multi-page .qrow .pgn {
+    display: block;
   }
-  .brow:hover .x,
-  .brow:focus-within .x { opacity: 1; }
-  .brow .x:hover { background: var(--bg-pressed); color: var(--ink); }
-  .brow .x:active { transform: scale(.88); }
-
-  .brow.removing {
+  .qrow .x {
+    position: absolute;
+    right: var(--row-inset);
+    top: var(--row-inset);
     opacity: 0;
-    height: 0;
-    transform: translateX(8px);
-    overflow: hidden;
     pointer-events: none;
   }
+  .qrow:hover .x,
+  .qrow:focus-within .x {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .qrow:hover .pgn,
+  .qrow:focus-within .pgn {
+    opacity: 0;
+  }
 
-  
+  .err-wrap {
+    flex: none;
+    height: 0;
+    overflow: hidden;
+  }
+  .errbar {
+    display: flex;
+    align-items: center;
+    gap: var(--well-pad);
+    height: var(--row);
+    border-radius: var(--r-inner);
+    padding: 0 var(--row-inset) 0 var(--text-inset);
+    margin-bottom: var(--gap);
+    background: var(--err-bg);
+    box-shadow: inset 0 0 0 1px var(--err-line);
+    color: var(--err-fg);
+    font-size: 11px;
+  }
+  .errtxt {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .stage {
     position: relative;
     width: 100%;
-    height: var(--stage-h, 158px);
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: var(--stage-h);
+    border-radius: var(--r-outer);
+    margin-bottom: var(--gap);
     overflow: hidden;
-    background: var(--bg-section);
-  }
-  .snap {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: center top;
-    pointer-events: none;
-    user-select: none;
-  }
-  .stage.contain .snap {
-    object-fit: contain;
-    object-position: center;
-    padding: 14px;
-  }
-  .snap-base {
-    filter: grayscale(1) brightness(0.76) contrast(0.92) blur(1.2px);
-    opacity: 0.58;
-  }
-  html.figma-light .snap-base {
-    filter: grayscale(1) brightness(1.04) contrast(0.86) blur(1.2px);
-    opacity: 0.48;
-  }
-  .snap-color {
-    -webkit-mask-image: linear-gradient(to right, #000 calc(var(--reveal, -15%) - 10%), transparent calc(var(--reveal, -15%) + 6%));
-    mask-image: linear-gradient(to right, #000 calc(var(--reveal, -15%) - 10%), transparent calc(var(--reveal, -15%) + 6%));
+    background: var(--well);
   }
   .stage::after {
-    content: "";
+    content: '';
     position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 4px;
-    background: var(--hairline);
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: var(--well-shadow);
     pointer-events: none;
+    z-index: 2;
   }
-  .curtain-bar {
+  .dot-canvas {
     position: absolute;
     left: 0;
-    bottom: 0;
-    z-index: 1;
-    height: 4px;
-    width: 0;
-    background: var(--accent);
-    transition: width 180ms var(--ease-out);
-    pointer-events: none;
+    top: 50%;
+    transform: translateY(-50%);
+    display: block;
+    width: 100%;
+    height: var(--stage-h);
   }
 
   .foot {
-    padding: 8px var(--pad-x) 12px;
-    border-top: 1px solid var(--hairline);
-  }
-  
-  #app.compact .foot {
-    border-top-color: transparent;
-    padding-top: 2px;
-  }
-  #app.exporting .foot {
-    border-top-color: transparent;
-    padding: 6px var(--pad-x) 8px;
-  }
-
-  #go {
-    position: relative;
-    overflow: hidden;
-    width: 100%;
+    flex: none;
     height: var(--btn);
-    border-radius: 6px;
-    background: var(--accent);
-    color: var(--on-brand);
-    text-align: center;
-    transform-origin: center bottom;
-    transition:
-      background-color var(--t-fast) var(--ease-out),
-      transform var(--t-mid) var(--spring);
   }
-  #go:hover:not(:disabled) { background: var(--accent-hover); }
-  #go:active:not(:disabled) {
-    background: var(--accent-hover);
-    transform: scaleX(1.01) scaleY(.95);
-    transition-duration: var(--t-instant);
-    transition-timing-function: var(--ease-out);
-  }
-  #go:disabled { background: var(--off); color: var(--off-fg); cursor: default; transform: none; }
-
-  #go[data-tone="running"] {
-    background: transparent;
-    box-shadow: none;
-    border-radius: 0;
-    color: var(--ink);
-    cursor: progress;
-  }
-  #go[data-tone="running"] .btn-row.has-meta {
-    padding: 0;
-  }
-  #go[data-tone="running"] .meta {
-    color: var(--ink-3);
-  }
-  #go[data-tone="saved"]   { background: var(--ok); cursor: default; animation: confirmPop .36s var(--spring); }
-  #go[data-tone="failed"]  { background: var(--err); animation: errShake .32s var(--ease-out); }
-
-  @keyframes confirmPop {
-    0%   { transform: scaleX(1.015) scaleY(.94); }
-    55%  { transform: scaleX(.994) scaleY(1.02); }
-    100% { transform: scale(1); }
-  }
-  @keyframes errShake {
-    0%, 100% { transform: translateX(0); }
-    22% { transform: translateX(-3px); }
-    46% { transform: translateX(3px); }
-    70% { transform: translateX(-2px); }
-    88% { transform: translateX(1px); }
-  }
-
-  .fill {
-    position: absolute;
-    inset: 0 auto 0 0;
-    width: 0;
-    background: var(--accent);
-    transition: width 180ms var(--ease-out);
-    pointer-events: none;
-  }
-  #go:not([data-tone="running"]) .fill { width: 0 !important; transition: none; }
-  .fill.sweep {
-    width: 34%;
-    animation: sweep 1.05s var(--ease-out) infinite;
-  }
-  @keyframes sweep {
-    from { left: -34%; }
-    to   { left: 100%; }
-  }
-
-  .btn-row {
-    position: relative;
-    z-index: 1;
+  .foot-row {
     display: flex;
     align-items: center;
-    justify-content: center;
-    width: 100%;
-    height: 100%;
-    padding: 0 10px;
-  }
-  .btn-row.has-meta {
     justify-content: space-between;
+    gap: var(--gap);
+    height: 100%;
   }
-  .verb {
-    display: inline-block;
-    animation: verbIn 160ms var(--ease-out);
+
+  .dock-status {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    padding-left: var(--text-inset);
+    height: 100%;
   }
-  .meta {
-    color: var(--ink-2);
-    font-variant-numeric: tabular-nums;
+  .status-icon-slot {
+    flex: none;
+    width: 0;
+    height: var(--icon);
+    overflow: hidden;
+    opacity: 0;
+    display: inline-flex;
+    align-items: center;
   }
-  .btn-row:not(.has-meta) .meta {
+  .status-icon {
+    position: relative;
+    width: var(--icon);
+    height: var(--icon);
+    flex: none;
+  }
+  .orb, .chk {
+    position: absolute;
+    inset: 0;
+    width: var(--icon);
+    height: var(--icon);
+  }
+  .orb {
+    color: var(--ink);
+    opacity: 0;
+    transform: scale(.65);
+    transition: opacity var(--fast) ease, transform var(--fast) ease;
+  }
+  .chk {
+    color: var(--ok-fg);
+    opacity: 0;
+    transition: opacity var(--fast) ease;
+  }
+  .chk path {
+    stroke-dasharray: 20;
+    stroke-dashoffset: 20;
+    transition: stroke-dashoffset var(--fast) ease;
+  }
+
+  .dock-status[data-tone="running"] .orb {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .dock-status[data-tone="saved"] .chk {
+    opacity: 1;
+  }
+  .dock-status[data-tone="saved"] .chk path {
+    stroke-dashoffset: 0;
+  }
+
+  .status-txt {
+    font-weight: 500;
+    color: var(--ink);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .dock-status[data-tone="running"] .status-txt {
+    background-image: linear-gradient(100deg, var(--ink-2) 38%, var(--ink) 50%, var(--ink-2) 62%);
+    background-repeat: no-repeat;
+    background-size: 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: textShimmer 2.2s linear infinite;
+  }
+  @keyframes textShimmer {
+    from { background-position: 100% 0; }
+    to   { background-position: 0% 0; }
+  }
+
+  .meta-txt {
+    margin-left: var(--gap);
+    font-size: 11px;
+    font-weight: 400;
+    color: var(--ink-3);
+    white-space: nowrap;
+    flex: none;
+  }
+  .meta-txt:empty {
     display: none;
   }
-  #go[data-tone="saved"] .meta {
-    color: rgba(255, 255, 255, 0.8);
+
+  .dock-actions {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
   }
-  @keyframes verbIn {
-    from { opacity: 0; transform: translateY(4px); filter: blur(3px); }
-    to   { opacity: 1; transform: translateY(0); filter: blur(0); }
+
+  .slot {
+    flex: none;
+    width: 0;
+    height: var(--btn);
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-start;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .act-icons {
+    position: relative;
+    width: var(--icon);
+    height: var(--icon);
+    flex: none;
+  }
+  .act-ico {
+    position: absolute;
+    inset: 0;
+    width: var(--icon);
+    height: var(--icon);
+    opacity: 0;
+    transform: scale(.78);
+    transition: opacity var(--fast) ease, transform var(--fast) ease;
+  }
+  #go[data-tone="idle"] .act-export,
+  #go[data-tone="saved"] .act-export {
+    opacity: 1;
+    transform: scale(1);
+  }
+  #go[data-tone="failed"] .act-retry {
+    opacity: 1;
+    transform: scale(1);
+  }
+  .act-copy {
+    opacity: 1;
+    transform: scale(1);
+  }
+  #errcopy[data-copied="1"] .act-copy {
+    opacity: 0;
+    transform: scale(.78);
+  }
+  .act-copied {
+    color: var(--ok-fg);
+  }
+  #errcopy[data-copied="1"] .act-copied {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  .tip {
+    position: fixed;
+    z-index: 20;
+    pointer-events: none;
+    padding: 4px 8px;
+    border-radius: var(--r-inner);
+    font-size: 11px;
+    line-height: 14px;
+    font-weight: 500;
+    white-space: nowrap;
+    background: var(--tip-bg);
+    color: var(--tip-fg);
+    backdrop-filter: blur(16px) saturate(180%);
+    -webkit-backdrop-filter: blur(16px) saturate(180%);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, .18), inset 0 0 0 1px var(--tip-line);
+    opacity: 0;
+    transform: translateY(2px) scale(.97);
+    transition: opacity var(--fast) ease, transform var(--fast) ease;
+  }
+  .tip.is-open {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  .tip kbd {
+    margin-left: 6px;
+    padding: 0 4px;
+    border-radius: var(--r-keycap);
+    font: 500 10px/14px inherit;
+    background: var(--tip-kbd-bg);
   }
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; }
+    .dock-status[data-tone="running"] .status-txt { background: none; color: var(--ink); }
+    .dock-status[data-tone="saved"] .chk path { stroke-dashoffset: 0; }
   }
 </style>
 
-<div id="app" class="compact">
-  <div class="fold" id="selfold">
-    <div class="fold-inner">
-      <button id="selbar" type="button">
-        <span class="sel-txt" id="seltxt"></span>
-        <span class="act" aria-hidden="true">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-            <path d="M6 2.25v7.5M2.25 6h7.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
-          </svg>
-        </span>
-      </button>
+<div id="app">
+  <div class="body-acc" id="bodyacc">
+    <div class="acc-layer" id="queuepanel">
+      <div class="queue-well" id="queuewell">
+        <div class="list-scroll" id="brows"></div>
+        <div class="scroll-thumb" id="scrollthumb" aria-hidden="true"></div>
+      </div>
     </div>
-  </div>
 
-  <div class="fold" id="basketfold">
-    <div class="fold-inner">
-      <div class="list-scroll" id="brows"></div>
-    </div>
-  </div>
-
-  <div class="fold" id="stagefold">
-    <div class="fold-inner">
+    <div class="acc-layer" id="stagepanel">
       <div class="stage" id="stage">
-        <img class="snap snap-base" id="snapbase" alt="">
-        <img class="snap snap-color" id="snapcolor" alt="">
-        <div class="curtain-bar" id="curtainbar"></div>
+        <canvas class="dot-canvas" id="dotcanvas" aria-hidden="true"></canvas>
       </div>
     </div>
   </div>
 
+  <div class="err-wrap" id="errwrap">
+    <div class="errbar" id="errbar" role="alert">
+      <span class="errtxt" id="errtxt"></span>
+      <button class="btn btn-err" id="errcopy" type="button" aria-label="Copy error details" data-tip="Copy" data-kbd="C">
+        <span class="act-icons" aria-hidden="true">
+          <svg class="act-ico act-copy" viewBox="0 0 14 14" fill="none">
+            <rect x="4.75" y="4.75" width="7" height="7" rx="1.25" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M2.5 8.75v-5A1.25 1.25 0 0 1 3.75 2.5h5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <svg class="act-ico act-copied" viewBox="0 0 14 14" fill="none">
+            <path d="M3 6.8 5.8 9.5l5.2-5.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span class="kbd-badge" aria-hidden="true">C</span>
+      </button>
+      <button class="btn btn-err" id="errclose" type="button" aria-label="Dismiss error" data-tip="Dismiss" data-kbd="Esc">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+        </svg>
+        <span class="kbd-badge" aria-hidden="true">Esc</span>
+      </button>
+    </div>
+  </div>
+
   <footer class="foot">
-    <button id="go" type="button" data-tone="idle">
-      <span class="fill" id="fill"></span>
-      <span class="btn-row" id="btnrow">
-        <span class="verb" id="verb">Export document</span>
-        <span class="meta" id="meta"></span>
-      </span>
-    </button>
+    <div class="foot-row">
+      <div class="dock-status" id="dockstatus" data-tone="idle">
+        <span class="status-icon-slot" id="statusiconslot" aria-hidden="true">
+          <span class="status-icon">
+            <svg class="orb" id="orb" viewBox="0 0 14 14">
+              <circle cx="10.6" cy="7" r="1.05" fill="currentColor"></circle>
+              <circle cx="7" cy="10.6" r="1.05" fill="currentColor"></circle>
+              <circle cx="3.4" cy="7" r="1.05" fill="currentColor"></circle>
+              <circle cx="7" cy="3.4" r="1.05" fill="currentColor"></circle>
+            </svg>
+            <svg class="chk" id="chk" viewBox="0 0 14 14" fill="none">
+              <path d="M3 6.8 5.8 9.5l5.2-5.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </span>
+        </span>
+        <span class="status-txt" id="status">Document</span>
+        <span class="meta-txt" id="meta"></span>
+      </div>
+
+      <div class="dock-actions">
+        <span class="slot" id="pinslot">
+          <button class="btn btn-sec" id="pin" type="button" aria-label="Queue selection" data-tip="Pin" data-kbd="P" tabindex="-1" disabled>
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path d="M7 2.75v8.5M2.75 7h8.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <span class="kbd-badge" aria-hidden="true">P</span>
+          </button>
+        </span>
+
+        <span class="slot" id="clearslot">
+          <button class="btn btn-sec" id="qclear" type="button" aria-label="Clear queue" data-tip="Clear" data-kbd="⌃⌫" tabindex="-1" disabled>
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path d="M2.5 4h9M5.25 4V2.75A.75.75 0 0 1 6 2h2a.75.75 0 0 1 .75.75V4M3.75 4l.5 6.85a1 1 0 0 0 1 .9h3.5a1 1 0 0 0 1-.9L10.25 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <span class="kbd-badge" aria-hidden="true">⌫</span>
+          </button>
+        </span>
+
+        <span class="slot" id="goslot" style="width: var(--btn); opacity: 1; pointer-events: auto; overflow: visible;">
+          <button class="btn btn-primary" id="go" type="button" data-tone="idle" aria-label="Export document" data-tip="Export" data-kbd="↵">
+            <span class="act-icons" aria-hidden="true">
+              <svg class="act-ico act-export" viewBox="0 0 14 14" fill="none">
+                <path d="M7 2v6.75M4.5 6.25 7 8.75l2.5-2.5M2.5 10.25v.75A1.25 1.25 0 0 0 3.75 12.25h6.5a1.25 1.25 0 0 0 1.25-1.25v-.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <svg class="act-ico act-retry" viewBox="0 0 14 14" fill="none">
+                <path d="M11.25 7a4.25 4.25 0 1 1-1.08-2.82M11.25 2.25v2.25H9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <span class="kbd-badge" aria-hidden="true">↵</span>
+          </button>
+        </span>
+
+        <span class="slot" id="cancelslot">
+          <button class="btn btn-sec" id="cancelbtn" type="button" aria-label="Cancel export" data-tip="Cancel" data-kbd="Esc" tabindex="-1" disabled>
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path d="M3.5 3.5l7 7M10.5 3.5l-7 7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            </svg>
+            <span class="kbd-badge" aria-hidden="true">Esc</span>
+          </button>
+        </span>
+      </div>
+    </div>
   </footer>
+
+  <div class="tip" id="tip" role="tooltip" aria-hidden="true"></div>
+  <span class="sr-only" id="live" aria-live="polite"></span>
 </div>
 
 <script>

@@ -10,11 +10,11 @@ import { encodeKiwiSchema, encodeKiwiMessage } from 'figma-format/kiwi';
 import { parseFigWithFormat } from '../translator/fig-codec.mjs';
 import { fig2design } from '../translator/fig2design.mjs';
 import { resolveDesign } from '../translator/resolve.mjs';
+import { exportDocument } from '../plugin/src/export-doc.mjs';
 import * as codec from './index.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..');
-const exportDocSource = readFileSync(join(repoRoot, 'plugin', 'src', 'export-doc.mjs'), 'utf8');
 const exampleFigPath = join(repoRoot, 'translator', 'fixtures', 'example.fig');
 
 function makeCanonicalDesignDoc() {
@@ -730,9 +730,6 @@ test('Cross-dialect contract: Kiwi fig2design+resolveDesign and Plugin export-do
     fig2design(figPath, kiwiDesignPath);
     const kiwiResolved = resolveDesign(JSON.parse(readFileSync(kiwiDesignPath, 'utf8')));
 
-    const pluginSandbox = { globalThis: {} };
-    pluginSandbox.globalThis = pluginSandbox;
-    vm.runInNewContext(exportDocSource, pluginSandbox);
     const wirePlugin = (n) => {
       n.findAll = (pred) => n.children.flatMap((c) => (pred(c) ? [c, ...c.findAll(pred)] : c.findAll(pred)));
       n.findOne = (pred) => {
@@ -776,7 +773,7 @@ test('Cross-dialect contract: Kiwi fig2design+resolveDesign and Plugin export-do
       ],
     });
     const pPage = wirePlugin({ id: '0:1', type: 'PAGE', name: 'Page 1', children: [pRoot], selection: [pRoot] });
-    const pluginDoc = await pluginSandbox.globalThis.__rtJob({
+    const pluginDoc = await exportDocument({
       fileKey: 'fk',
       editorType: 'figma',
       mixed: Symbol('mixed'),

@@ -3,15 +3,51 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import vm from "node:vm";
 import { extractFigZipEntry, parseFig } from "figma-format/fig";
 import { zipStore, b64ToBytes } from "./src/zip.js";
 import { parsePaste, fileKeyOf } from "./src/paste.js";
-import { initial, reduce, chrome, percent, workRatio, formatBytes, IMAGE_UNIT_WEIGHT, STAGE_HEIGHT } from "./src/panel.js";
+import { exportDocument } from "./src/export-doc.mjs";
+import {
+  FRAME,
+  HEIGHT,
+  ICON_SIZE,
+  MAX_H,
+  ROW_HEIGHT,
+  ROW_INSET,
+  MAX_VISIBLE_ROWS,
+  HALF_ROW,
+  LIST_MAX_HEIGHT,
+  WELL_PAD,
+  GAP,
+  RADIUS_OUTER,
+  RADIUS_INNER,
+  RADIUS_KEYCAP,
+  TEXT_INSET,
+  STAGE_WIDTH,
+  STAGE_HEIGHT,
+  computeBodyHeight,
+  computePanelHeight,
+  initial,
+  reduce,
+  chrome,
+  percent,
+  workRatio,
+  formatBytes,
+  IMAGE_UNIT_WEIGHT,
+} from "./src/panel.js";
+import {
+  MOTION_MS,
+  EXPO_DECAY,
+  easeOutExpo,
+  poseOf,
+  createTransition,
+  sampleTransition,
+  frameToPose,
+} from "./src/motion.js";
+import { FINISH_DURATION_MS, hashSeed, computeLoaderUniforms, computeMaxFront, computeCollageRects } from "./src/dot-field.js";
 import { resolveDesign } from "../translator/resolve.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const exportDocSource = readFileSync(join(here, "src", "export-doc.mjs"), "utf8");
 
 function createPluginEnv({ cloneShouldThrow = true } = {}) {
   const mixed = Symbol("figma.mixed");
@@ -263,10 +299,7 @@ function createPluginEnv({ cloneShouldThrow = true } = {}) {
 
 test("plugin/src/export-doc.mjs exports canonical design.json without clone(), NaN, fabrication, or lose() crashes", async () => {
   const { figma } = createPluginEnv({ cloneShouldThrow: true });
-  const sandbox = { globalThis: {} };
-  sandbox.globalThis = sandbox;
-  vm.runInNewContext(exportDocSource, sandbox);
-  const doc = JSON.parse(JSON.stringify(await sandbox.globalThis.__rtJob(figma, {})));
+  const doc = JSON.parse(JSON.stringify(await exportDocument(figma, {})));
 
   assert.equal(doc._origin.kind, "plugin");
   assert.equal(doc._origin.fileKey, "plugin-fk-1");
@@ -346,11 +379,30 @@ test("plugin/src/paste.js and plugin/src/panel.js handle paste payloads and UI s
   assert.equal(chrome(initial, 0).label, "Export document");
   assert.equal(chrome(initial, 2).label, "Export 2 layers");
   const running = reduce(initial, { type: "start" });
+  assert.equal(chrome(running, 1).verb, "Exporting");
   assert.equal(chrome(reduce(running, { type: "progress", done: 1, total: 2 }), 1).label, "Exporting 50%");
   assert.equal(percent(2, 2), 99);
-  const saved = reduce(running, { type: "done" });
+  const saved = reduce(running, { type: "done", bytes: 2048 });
   assert.equal(chrome(saved, 1).tone, "saved");
+  assert.equal(chrome(saved, 1).disabled, false);
+  assert.equal(reduce(saved, { type: "start" }).k, "running");
+  assert.equal(reduce(running, { type: "cancel" }).k, "idle");
+  const failed = reduce(running, { type: "fail", error: "boom" });
+  assert.equal(failed.k, "failed");
+  assert.equal(reduce(failed, { type: "dismissError" }).k, "idle");
   assert.equal(reduce(saved, { type: "settle" }).k, "idle");
+
+  // Discrete panel & body height math
+  assert.equal(computeBodyHeight({ k: "idle", queueCount: 0 }), 0);
+  assert.equal(computeBodyHeight({ k: "idle", queueCount: 1 }), 48);
+  assert.equal(computeBodyHeight({ k: "idle", queueCount: 5 }), 176);
+  assert.equal(computeBodyHeight({ k: "idle", queueCount: 6 }), 192);
+  assert.equal(computeBodyHeight({ k: "running", queueCount: 3 }), STAGE_HEIGHT + GAP);
+  assert.equal(computePanelHeight({ k: "idle", queueCount: 0 }), 52);
+  assert.equal(computePanelHeight({ k: "idle", queueCount: 1 }), 52 + 48);
+  assert.equal(computePanelHeight({ k: "running", queueCount: 10 }), HEIGHT + STAGE_HEIGHT + GAP);
+  assert.equal(computePanelHeight({ k: "saved", queueCount: 10 }), HEIGHT + STAGE_HEIGHT + GAP);
+  assert.ok(computePanelHeight({ k: "idle", queueCount: 20, hasError: true }) <= MAX_H);
 });
 
 test("plugin/src/export-doc.mjs preserves real inst.overrides, canonical AutoLayout, instance metadata, structural diffs, rich text segments, and mixedFields", async () => {
@@ -489,10 +541,7 @@ test("plugin/src/export-doc.mjs preserves real inst.overrides, canonical AutoLay
     base64Encode: (b) => Buffer.from(b).toString("base64"),
   };
 
-  const sandbox = { globalThis: {} };
-  sandbox.globalThis = sandbox;
-  vm.runInNewContext(exportDocSource, sandbox);
-  const doc = JSON.parse(JSON.stringify(await sandbox.globalThis.__rtJob(figma, { disableRaster: true })));
+  const doc = JSON.parse(JSON.stringify(await exportDocument(figma, { disableRaster: true })));
 
   const expPage = doc.document.children[0];
   const expInst = expPage.children.find((n) => n.id === "40:1");
@@ -856,10 +905,7 @@ test("plugin/src/export-doc.mjs enforces DAG/raster state-space invariants acros
       base64Encode: (b) => Buffer.from(b).toString("base64"),
     };
 
-    const sandbox = { globalThis: {} };
-    sandbox.globalThis = sandbox;
-    vm.runInNewContext(exportDocSource, sandbox);
-    const doc = JSON.parse(JSON.stringify(await sandbox.globalThis.__rtJob(figma, {})));
+    const doc = JSON.parse(JSON.stringify(await exportDocument(figma, {})));
 
     // Verify ZIP roundtrip passes with zero duplicates
     const { design } = await toZipAndVerify(doc);
@@ -918,10 +964,7 @@ test("plugin/src/export-doc.mjs enforces DAG/raster state-space invariants acros
       getNodeByIdAsync: async (id) => byId.get(id) ?? null,
       getImageByHash: () => null, base64Encode: (b) => Buffer.from(b).toString("base64"),
     };
-    const sandbox = { globalThis: {} };
-    sandbox.globalThis = sandbox;
-    vm.runInNewContext(exportDocSource, sandbox);
-    const rawDoc = await sandbox.globalThis.__rtJob(figma, {});
+    const rawDoc = await exportDocument(figma, {});
     const expVec = rawDoc.document.children[0].children[0];
     assert.equal(expVec.strokeJoin, undefined);
     assert.equal(expVec.strokeCap, undefined);
@@ -1005,10 +1048,7 @@ test("plugin/src/export-doc.mjs enforces DAG/raster state-space invariants acros
       getNodeByIdAsync: async (id) => byId.get(id) ?? null,
       getImageByHash: () => null, base64Encode: (b) => Buffer.from(b).toString("base64"),
     };
-    const sandbox = { globalThis: {}, __rtPayload: { scope: "document" } };
-    sandbox.globalThis = sandbox;
-    vm.runInNewContext(exportDocSource, sandbox);
-    const doc = JSON.parse(JSON.stringify(await sandbox.globalThis.__rtJob(figma, {})));
+    const doc = JSON.parse(JSON.stringify(await exportDocument(figma, { payload: { scope: "document" } })));
     const { design } = await toZipAndVerify(doc);
 
     assert.equal(calls.get("1362:1934"), 1, `${order}: master vector rasterized once`);
@@ -1044,10 +1084,7 @@ test("plugin/src/export-doc.mjs enforces DAG/raster state-space invariants acros
       getNodeByIdAsync: async (id) => byId.get(id) ?? null,
       getImageByHash: () => null, base64Encode: (b) => Buffer.from(b).toString("base64"),
     };
-    const sandbox = { globalThis: {}, __rtPayload: { nodeIds: ["60:1", "60:2", "60:1"] } };
-    sandbox.globalThis = sandbox;
-    vm.runInNewContext(exportDocSource, sandbox);
-    const doc = JSON.parse(JSON.stringify(await sandbox.globalThis.__rtJob(figma, {})));
+    const doc = JSON.parse(JSON.stringify(await exportDocument(figma, { payload: { nodeIds: ["60:1", "60:2", "60:1"] } })));
     const { design } = await toZipAndVerify(doc);
     assert.equal(calls.get("60:2"), 1, "child vector under overlapping parent root must be rasterized once");
     assert.equal(calls.get("60:1"), 1, "parent frame preview must run once");
@@ -1060,49 +1097,55 @@ test("plugin/src/panel.js enforces locked-weight monotonicity, STAGE_HEIGHT boun
   assert.equal(formatBytes(2048), "2 KB");
   assert.equal(formatBytes(1572864), "1.5 MB");
   assert.equal(IMAGE_UNIT_WEIGHT, 0.2);
-  assert.equal(STAGE_HEIGHT, 158);
+  assert.equal(STAGE_HEIGHT, 160);
 
   // 1. Scan reports null ratio (no fake percentage bar during discovery)
   assert.equal(workRatio("scan", 50, 100, 0), null);
   assert.equal(workRatio("pack", 0, 0, 0.4), 1);
 
-  // 2. Phase machine produces clean GUI { verb, meta } with zero middot and monotonic locked weights
+  // 2. Single user-mental-model verb ("Exporting") + monotonic highWater % meta (zero implementation-model leakage)
+  const panelJs = readFileSync(join(here, "src", "panel.js"), "utf8");
+  for (const leaked of ["Scanning", "Loading images", "Rendering", "Previewing", "Packing"]) {
+    assert.equal(panelJs.includes(leaked), false, `implementation-model verb leaked in panel.js: ${leaked}`);
+  }
+
   let st = reduce(initial, { type: "start" });
   st = reduce(st, { type: "progress", phase: "scan", done: 50, total: 0 });
   let ch = chrome(st);
-  assert.equal(ch.verb, "Scanning");
-  assert.equal(ch.meta, "50");
+  assert.equal(ch.verb, "Exporting");
+  assert.equal(ch.meta, "");
   assert.equal(ch.ratio, null);
-  assert.equal(ch.fill, "");
+  assert.equal("fill" in ch, false);
+  assert.equal("sweep" in ch, false);
   assert.equal(ch.label.includes("·"), false);
 
   const totalW = IMAGE_UNIT_WEIGHT * 5 + 10 + 1;
   st = reduce(st, { type: "progress", phase: "images", done: 2, total: 5, weightDone: 0.4, weightTotal: totalW });
   ch = chrome(st);
-  assert.equal(ch.verb, "Loading images");
-  assert.equal(ch.meta, "2 / 5");
+  assert.equal(ch.verb, "Exporting");
+  assert.equal(ch.meta, "3%");
   assert.equal(ch.label.includes("·"), false);
   const w1 = st.highWater;
   assert.ok(w1 > 0 && w1 < 0.1);
 
   st = reduce(st, { type: "progress", phase: "rasters", done: 3, total: 10, weightDone: 4, weightTotal: totalW });
   ch = chrome(st);
-  assert.equal(ch.verb, "Rendering");
-  assert.equal(ch.meta, "3 / 10");
+  assert.equal(ch.verb, "Exporting");
+  assert.equal(ch.meta, "33%");
   assert.ok(st.highWater > w1);
   const w2 = st.highWater;
 
   st = reduce(st, { type: "progress", phase: "previews", done: 1, total: 1, weightDone: totalW, weightTotal: totalW });
   ch = chrome(st);
-  assert.equal(ch.verb, "Previews");
-  assert.equal(ch.meta, "1 / 1");
+  assert.equal(ch.verb, "Exporting");
+  assert.equal(ch.meta, "99%");
   assert.equal(st.highWater, 1);
   assert.ok(st.highWater >= w2);
 
   st = reduce(st, { type: "progress", phase: "pack", done: 0, total: 1, weightDone: 1, weightTotal: 1 });
   ch = chrome(st);
-  assert.equal(ch.verb, "Packing");
-  assert.equal(ch.meta, "");
+  assert.equal(ch.verb, "Exporting");
+  assert.equal(ch.meta, "99%");
 
   st = reduce(st, { type: "done", bytes: 1572864 });
   ch = chrome(st);
@@ -1196,9 +1239,8 @@ test("plugin/src/export-doc.mjs emits early real snapshot and monotonic locked-w
   let state = reduce(initial, { type: "start" });
   const events = [];
   const snapshots = [];
-  const sandbox = {
-    globalThis: {},
-    __rtOnProgress: (_done, _total, meta) => {
+  await exportDocument(figma, {
+    onProgress: (_done, _total, meta) => {
       state = reduce(state, {
         type: "progress",
         phase: meta.phase,
@@ -1209,13 +1251,10 @@ test("plugin/src/export-doc.mjs emits early real snapshot and monotonic locked-w
       });
       events.push({ phase: meta.phase, done: meta.done, hw: state.highWater, weightTotal: meta.weightTotal });
     },
-    __rtOnSnapshot: (b64, width, height) => {
+    onSnapshot: (b64, width, height) => {
       snapshots.push({ b64, width, height, scannedBefore: events.reduce((a, e) => a + (e.done ?? 0), 0) });
     },
-  };
-  sandbox.globalThis = sandbox;
-  vm.runInNewContext(exportDocSource, sandbox);
-  await sandbox.globalThis.__rtJob(figma, {});
+  });
 
   assert.equal(snapshots.length, 1, "early snapshot emitted once");
   assert.equal(snapshots[0].width, 320);
@@ -1320,10 +1359,7 @@ test("plugin/src/export-doc.mjs exports full derivedSymbolData without polluting
     getImageByHash: () => null,
     base64Encode: (b) => Buffer.from(b).toString("base64"),
   };
-  const sandbox = { globalThis: {} };
-  sandbox.globalThis = sandbox;
-  vm.runInNewContext(exportDocSource, sandbox);
-  const doc = JSON.parse(JSON.stringify(await sandbox.globalThis.__rtJob(figma, { disableRaster: true })));
+  const doc = JSON.parse(JSON.stringify(await exportDocument(figma, { disableRaster: true })));
   const expBar = doc.document.children[0].children.find((n) => n.id === "70:1");
 
   // Author overrides contain ONLY the swap on 61:1
@@ -1340,4 +1376,437 @@ test("plugin/src/export-doc.mjs exports full derivedSymbolData without polluting
   assert.equal(dLeft.fillPaints, undefined);
   const dRight = expBar.derivedSymbolData.find((d) => d.guidPath.guids[0].localID === 2);
   assert.equal(dRight.transform.m02, 60);
+});
+
+test("plugin/src/dot-field.js fuses export progress monotonically and ui.html removes curtain/bar elements", () => {
+  const maxFront = computeMaxFront(STAGE_WIDTH, STAGE_HEIGHT);
+  assert.ok(maxFront > 1.5);
+
+  // 1. Scan phase: indeterminate wavefront uFront === -1, uLoad fades in, uPre rises only with hasTex
+  const scan0 = computeLoaderUniforms({ phase: "scan", ratio: null, elapsedMs: 0, hasTex: false, texElapsedMs: 500, maxFront });
+  const scanMid = computeLoaderUniforms({ phase: "scan", ratio: null, elapsedMs: 225, hasTex: false, texElapsedMs: 500, maxFront });
+  const scan1NoTex = computeLoaderUniforms({ phase: "scan", ratio: null, elapsedMs: 500, hasTex: false, texElapsedMs: 500, maxFront });
+  const scan1WithTex = computeLoaderUniforms({ phase: "scan", ratio: null, elapsedMs: 500, hasTex: true, texElapsedMs: 700, maxFront });
+  assert.equal(scan0.uFront, -1);
+  assert.equal(scan0.uLoad, 0);
+  assert.ok(scanMid.uLoad > 0 && scanMid.uLoad < 1);
+  assert.equal(scan1NoTex.uLoad, 1);
+  assert.equal(scan1NoTex.uPre, 0);
+  assert.ok(scan1WithTex.uPre > 0.3);
+
+  // 2. Determinate export: uFront strictly monotonic non-decreasing and stays < maxFront until completion
+  let prevFront = -Infinity;
+  for (let i = 0; i <= 10; i += 1) {
+    const r = i / 10;
+    const u = computeLoaderUniforms({ phase: i === 10 ? "pack" : "rasters", ratio: r, elapsedMs: 1000, hasTex: true, texElapsedMs: 800, maxFront });
+    assert.ok(u.uFront >= prevFront, `uFront regressed at ratio=${r}`);
+    assert.ok(u.uFront < maxFront, `uFront must stay < maxFront during active export (got ${u.uFront} vs ${maxFront})`);
+    prevFront = u.uFront;
+  }
+
+  // 3. Completion sweep: uFront sweeps past maxFront, uLoad -> 0, uPre === 0, uK -> 0
+  const fin0 = computeLoaderUniforms({ phase: "pack", ratio: 1, elapsedMs: 2000, hasTex: true, texElapsedMs: 1500, finishMs: 0, startFront: prevFront, maxFront });
+  const finMid = computeLoaderUniforms({ phase: "pack", ratio: 1, elapsedMs: 2300, hasTex: true, texElapsedMs: 1800, finishMs: 325, startFront: prevFront, maxFront });
+  const finEnd = computeLoaderUniforms({ phase: "pack", ratio: 1, elapsedMs: 2650, hasTex: true, texElapsedMs: 2150, finishMs: 650, startFront: prevFront, maxFront });
+  assert.ok(fin0.uFront < finMid.uFront && finMid.uFront < finEnd.uFront);
+  assert.ok(finEnd.uFront > maxFront);
+  assert.equal(finEnd.uLoad, 0);
+  assert.equal(finEnd.uPre, 0);
+  assert.equal(finEnd.uK, 0);
+
+  // 4. Structural architecture invariants (zero globalThis.__rt* slots, zero silent catches, single-source constants, zero Unity domain terms)
+  assert.equal(FRAME.btn, 28);
+  assert.equal(HEIGHT, 52);
+  assert.equal(ICON_SIZE, 14);
+  assert.equal(ROW_HEIGHT, 32);
+  assert.equal(ROW_INSET, 2);
+  assert.equal(MAX_VISIBLE_ROWS, 5);
+  assert.equal(HALF_ROW, 16);
+  assert.equal(LIST_MAX_HEIGHT, 176);
+  assert.equal(WELL_PAD, 4);
+  assert.equal(GAP, 8);
+  assert.equal(RADIUS_OUTER, 12);
+  assert.equal(RADIUS_INNER, 8);
+  assert.equal(RADIUS_KEYCAP, 4);
+  assert.equal(RADIUS_INNER, RADIUS_OUTER - WELL_PAD);
+  assert.equal(TEXT_INSET, 12);
+  assert.equal(STAGE_WIDTH, 256);
+  assert.equal(STAGE_HEIGHT, 160);
+  assert.equal(MAX_H, 284);
+  assert.equal(MOTION_MS, 200);
+  assert.equal(EXPO_DECAY, 10);
+  assert.equal(FINISH_DURATION_MS, 650);
+
+  const exportDocSrc = readFileSync(join(here, "src", "export-doc.mjs"), "utf8");
+  const controllerSrc = readFileSync(join(here, "src", "controller.js"), "utf8");
+  const panelSrc = readFileSync(join(here, "src", "panel.js"), "utf8");
+  const motionSrc = readFileSync(join(here, "src", "motion.js"), "utf8");
+  const dotFieldSrc = readFileSync(join(here, "src", "dot-field.js"), "utf8");
+  const appSrc = readFileSync(join(here, "src", "app.js"), "utf8");
+  const pasteSrc = readFileSync(join(here, "src", "paste.js"), "utf8");
+  const zipSrc = readFileSync(join(here, "src", "zip.js"), "utf8");
+  const protocolSrc = readFileSync(join(here, "src", "protocol.js"), "utf8");
+
+  assert.equal(/globalThis\.__rt/.test(exportDocSrc), false);
+  assert.equal(/globalThis\.__rt/.test(controllerSrc), false);
+
+  for (const [name, src] of [
+    ["export-doc.mjs", exportDocSrc],
+    ["controller.js", controllerSrc],
+    ["panel.js", panelSrc],
+    ["motion.js", motionSrc],
+    ["dot-field.js", dotFieldSrc],
+    ["app.js", appSrc],
+    ["paste.js", pasteSrc],
+    ["zip.js", zipSrc],
+    ["protocol.js", protocolSrc],
+  ]) {
+    assert.equal(/catch\s*(\([^)]*\))?\s*\{\s*\}/.test(src), false, `empty catch block forbidden in ${name}`);
+    const cleaned = src.replace('"Figma Unity Roundtrip"', "");
+    assert.equal(/\b(unity|prefab|recttransform|ugui|canvasgroup|csharp)\b/i.test(cleaned), false, `Unity term leaked into Figma endpoint file ${name}`);
+  }
+
+  assert.equal(protocolSrc.includes("export const IMAGE_UNIT_WEIGHT = 0.2"), true);
+  assert.equal(/IMAGE_UNIT_WEIGHT\s*=/.test(exportDocSrc), false);
+  assert.equal(/IMAGE_UNIT_WEIGHT\s*=/.test(panelSrc), false);
+
+  assert.equal(dotFieldSrc.includes("STAGE_WIDTH") && dotFieldSrc.includes("STAGE_HEIGHT") && dotFieldSrc.includes("RADIUS_OUTER"), true);
+  assert.equal(dotFieldSrc.includes("Math.random"), false);
+  assert.equal(hashSeed("1:2,1:3"), hashSeed("1:2,1:3"));
+  assert.notEqual(hashSeed("1:2"), hashSeed("1:3"));
+  const docSeed = hashSeed("document");
+  assert.ok(docSeed >= 0 && docSeed < 1000);
+
+  const uiHtml = readFileSync(join(here, "ui.html"), "utf8");
+  for (const btnId of ["errcopy", "errclose", "pin", "qclear", "go", "cancelbtn"]) {
+    const tagMatch = uiHtml.match(new RegExp(`<button[^>]*id="${btnId}"[^>]*>`));
+    assert.ok(tagMatch, `button #${btnId} present`);
+    assert.equal(tagMatch[0].includes("title="), false, `native title= forbidden on #${btnId}`);
+  }
+});
+
+test("plugin/src/motion.js enforces algebraic height conservation, zero 1-item scrollbar flash, and collapse stageKeepAlive invariants", () => {
+  const idle0 = poseOf({ k: "idle", queueCount: 0 });
+  const idleSel = poseOf({ k: "idle", queueCount: 0, hasFreshSel: true });
+  const q1 = poseOf({ k: "idle", queueCount: 1 });
+  const q3 = poseOf({ k: "idle", queueCount: 3 });
+  const q4 = poseOf({ k: "idle", queueCount: 4 });
+  const q7 = poseOf({ k: "idle", queueCount: 7 });
+  const q6Err = poseOf({ k: "failed", queueCount: 6, hasError: true });
+  const run = poseOf({ k: "running", queueCount: 4 });
+  const saved = poseOf({ k: "saved", queueCount: 4 });
+
+  const cases = [
+    ["idle->running", idle0, run],
+    ["running->saved", run, saved],
+    ["saved->idle", saved, idle0],
+    ["idle->q1", idleSel, q1],
+    ["q4->q3", q4, q3],
+    ["q1->q7", q1, q7],
+    ["q6Err->run", q6Err, run],
+    ["run->q6Err", run, q6Err],
+  ];
+  const samples = [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1.0];
+
+  for (const [name, from, to] of cases) {
+    const tr = createTransition(from, to, MOTION_MS);
+    let prevH = from.hostH;
+    const increasing = to.hostH >= from.hostH;
+    for (const u of samples) {
+      const f = sampleTransition(tr, u * MOTION_MS);
+      assert.equal(f.bodyH + f.errH + HEIGHT, f.hostH, `${name} u=${u} broke algebraic height conservation`);
+      assert.ok(f.hostH >= HEIGHT && f.hostH <= MAX_H, `${name} u=${u} out of bounds: ${f.hostH}`);
+      if (increasing) assert.ok(f.hostH >= prevH, `${name} u=${u} height regressed`);
+      else assert.ok(f.hostH <= prevH, `${name} u=${u} height increased during shrink`);
+      prevH = f.hostH;
+
+      // Scrollbar must NEVER enable when target <= 5 or while u < 1
+      if (to.queueCount <= MAX_VISIBLE_ROWS || to.k === "running" || to.k === "saved" || u < 1) {
+        assert.equal(f.scrollable, false, `${name} u=${u} flashed scrollbar unexpectedly`);
+      } else {
+        assert.equal(f.scrollable, true, `${name} u=1 should allow scrollbar`);
+      }
+
+      // Stage canvas stays alive throughout collapse until u === 1
+      if (name === "saved->idle") {
+        assert.equal(f.stageKeepAlive, u < 1, `saved->idle u=${u} stageKeepAlive mismatch`);
+      }
+    }
+  }
+
+  // Interrupted mid-flight transition continuity
+  const midTr = createTransition(idle0, run, MOTION_MS);
+  const midFrame = sampleTransition(midTr, MOTION_MS * 0.4);
+  const interruptedPose = frameToPose(midFrame, saved);
+  assert.equal(interruptedPose.hostH, midFrame.hostH);
+  assert.equal(interruptedPose.bodyH, midFrame.bodyH);
+  assert.equal(interruptedPose.stageAlive, true);
+
+  // Tail decay convergence: EXPO_DECAY = 10 leaves < 0.25px residual at u = 0.99 (zero 1px final-frame jump).
+  const tailResidual = (1 - easeOutExpo(0.99)) * (q7.hostH - idle0.hostH);
+  assert.ok(tailResidual < 0.25, `tail residual too large: ${tailResidual}`);
+  const nearEnd = sampleTransition(createTransition(idle0, q7, MOTION_MS), MOTION_MS * 0.99);
+  assert.ok(Math.abs(q7.hostH - nearEnd.hostH) <= 1);
+  assert.equal(easeOutExpo(1), 1);
+});
+
+test("plugin/src/export-doc.mjs supports cooperative cancellation via options.isCancelled", async () => {
+  const { figma } = createPluginEnv({ cloneShouldThrow: true });
+  await assert.rejects(
+    () => exportDocument(figma, { isCancelled: () => true }),
+    (err) => Boolean(err && err.cancelled === true),
+  );
+});
+
+test("plugin/src/dot-field.js and export-doc.mjs compute multi-snapshot collage rects and emit up to 4 pruned early snapshots", async () => {
+  const insideAndDisjoint = (rects, W = 256, H = 160, pad = 10) => {
+    for (let i = 0; i < rects.length; i += 1) {
+      const a = rects[i];
+      assert.ok(a.w > 0 && a.h > 0);
+      assert.ok(a.x >= pad && a.y >= pad && a.x + a.w <= W - pad + 1e-6 && a.y + a.h <= H - pad + 1e-6);
+      for (let j = i + 1; j < rects.length; j += 1) {
+        const b = rects[j];
+        const sep = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+        assert.ok(sep, `rects ${i} and ${j} overlap`);
+      }
+    }
+  };
+
+  // 2 portrait/modal layers -> 2x1 side-by-side
+  const r2Port = computeCollageRects([{ w: 375, h: 812 }, { w: 320, h: 240 }], 256, 160);
+  assert.equal(r2Port.length, 2);
+  assert.equal(r2Port[0].y, r2Port[1].y);
+  assert.ok(r2Port[1].x > r2Port[0].x);
+  insideAndDisjoint(r2Port);
+
+  // 2 wide banners -> 1x2 stacked
+  const r2Wide = computeCollageRects([{ w: 800, h: 200 }, { w: 800, h: 200 }], 256, 160);
+  assert.equal(r2Wide.length, 2);
+  assert.equal(r2Wide[0].x, r2Wide[1].x);
+  assert.ok(r2Wide[1].y > r2Wide[0].y);
+  insideAndDisjoint(r2Wide);
+
+  // 3 layers -> 2x2 with centered 3rd tile
+  const r3 = computeCollageRects([{ w: 200, h: 300 }, { w: 200, h: 300 }, { w: 200, h: 300 }], 256, 160);
+  assert.equal(r3.length, 3);
+  assert.equal(r3[2].x, (256 - r3[2].w) / 2);
+  insideAndDisjoint(r3);
+
+  // export-doc multi-snapshot emission vs overlapping-root pruning
+  const mixed = Symbol("figma.mixed");
+  const ident = [[1, 0, 0], [0, 1, 0]];
+  const pngBytes = (tag) => Uint8Array.from([0x89, 0x50, 0x4e, 0x47, tag & 0xff, 1, 2, 3]);
+  const wire = (n, byId) => {
+    byId.set(n.id, n);
+    n.findAll = (pred) => (n.children ?? []).flatMap((c) => (pred(c) ? [c, ...c.findAll(pred)] : c.findAll(pred)));
+    n.findOne = (pred) => {
+      for (const c of n.children ?? []) {
+        if (pred(c)) return c;
+        const h = c.findOne(pred);
+        if (h) return h;
+      }
+      return null;
+    };
+    for (const c of n.children ?? []) { c.parent = n; wire(c, byId); }
+    return n;
+  };
+
+  const byId = new Map();
+  const childNested = {
+    id: "700:2", type: "FRAME", name: "ChildModal", width: 200, height: 150,
+    relativeTransform: ident, absoluteTransform: ident, fills: [], strokes: [],
+    exportAsync: async () => pngBytes(2), children: [],
+  };
+  const modalA = wire({
+    id: "700:1", type: "FRAME", name: "BindPhone", width: 375, height: 812,
+    relativeTransform: ident, absoluteTransform: ident, fills: [], strokes: [],
+    exportAsync: async () => pngBytes(1), children: [childNested],
+  }, byId);
+  const modalB = wire({
+    id: "700:3", type: "FRAME", name: "UnbindPhone", width: 375, height: 812,
+    relativeTransform: ident, absoluteTransform: ident, fills: [], strokes: [],
+    exportAsync: async () => pngBytes(3), children: [],
+  }, byId);
+  const page = wire({ id: "0:1", type: "PAGE", name: "Page 1", children: [modalA, modalB], selection: [modalA, modalB] }, byId);
+  const figma = {
+    fileKey: "fk-snap", editorType: "figma", mixed,
+    root: { name: "SnapDoc", children: [page] },
+    currentPage: page,
+    getNodeByIdAsync: async (id) => byId.get(id) ?? null,
+    getImageByHash: () => null,
+    base64Encode: (b) => Buffer.from(b).toString("base64"),
+  };
+
+  // Case 1: 2 disjoint selected layers -> 2 early snapshots with index/total before scan
+  const snaps1 = [];
+  let scanned1 = 0;
+  await exportDocument(figma, {
+    disableRaster: true,
+    onProgress: (_d, _t, m) => { scanned1 += m?.done ?? 0; },
+    onSnapshot: (b64, w, h, meta) => { snaps1.push({ b64, w, h, meta: { index: meta.index, total: meta.total }, scannedBefore: scanned1 }); },
+  });
+  assert.equal(snaps1.length, 2);
+  assert.deepEqual(snaps1.map((s) => s.meta), [{ index: 0, total: 2 }, { index: 1, total: 2 }]);
+  assert.equal(snaps1[0].scannedBefore, 0);
+  assert.equal(snaps1[1].scannedBefore, 0);
+
+  // Case 2: parent + nested child selected -> pruned to 1 snapshot
+  const snaps2 = [];
+  await exportDocument(figma, {
+    payload: { nodeIds: ["700:1", "700:2"] },
+    disableRaster: true,
+    onSnapshot: (b64, w, h, meta) => { snaps2.push({ b64, w, h, meta: { index: meta.index, total: meta.total } }); },
+  });
+  assert.equal(snaps2.length, 1);
+  assert.deepEqual(snaps2[0].meta, { index: 0, total: 1 });
+});
+
+test("plugin/src/export-doc.mjs exports CONNECTOR, annotations, overlay*, sharedPluginData, and fast structural options with zero unsupported noise", async () => {
+  const ident = [[1, 0, 0], [0, 1, 0]];
+  const wire = (n, byId) => {
+    byId.set(n.id, n);
+    n.findAll = (pred) => (n.children ?? []).flatMap((c) => (pred(c) ? [c, ...c.findAll(pred)] : c.findAll(pred)));
+    for (const c of n.children ?? []) { c.parent = n; wire(c, byId); }
+    return n;
+  };
+  const byId = new Map();
+  const masterChild = {
+    id: "10:2", type: "TEXT", name: "Num", width: 20, height: 20,
+    relativeTransform: [[1, 0, 5], [0, 1, 5]], absoluteTransform: [[1, 0, 5], [0, 1, 5]],
+    absoluteBoundingBox: { x: 5, y: 5, width: 20, height: 20 },
+    characters: "0", fontName: { family: "Inter", style: "Regular" }, fontSize: 16,
+    children: [],
+  };
+  const master = wire({
+    id: "10:0", type: "COMPONENT", name: "Pin", width: 68, height: 68,
+    relativeTransform: ident, absoluteTransform: ident,
+    absoluteBoundingBox: { x: 0, y: 0, width: 68, height: 68 },
+    children: [masterChild],
+  }, byId);
+  const subTxt = {
+    id: "I20:1;10:2", type: "TEXT", name: "Num", width: 20, height: 20,
+    relativeTransform: [[1, 0, 5], [0, 1, 5]], absoluteTransform: [[1, 0, 105], [0, 1, 205]],
+    absoluteBoundingBox: { x: 105, y: 205, width: 20, height: 20 },
+    characters: "1", fontName: { family: "Inter", style: "Regular" }, fontSize: 16,
+    getSharedPluginDataKeys: (ns) => (ns === "testns" ? ["r:ct:pin"] : []),
+    getSharedPluginData: (_ns, k) => (k === "r:ct:pin" ? "I20:1;10:2" : ""),
+    children: [],
+  };
+  const pinInst = {
+    id: "20:1", type: "INSTANCE", name: "Pin 1", width: 68, height: 68,
+    relativeTransform: [[1, 0, 100], [0, 1, 200]], absoluteTransform: [[1, 0, 100], [0, 1, 200]],
+    absoluteBoundingBox: { x: 100, y: 200, width: 68, height: 68 },
+    componentProperties: { "Code#1:0": { type: "TEXT", value: "1" } },
+    async getMainComponentAsync() { return master; },
+    getSharedPluginDataKeys: (ns) => (ns === "testns" ? ["r:p:btn"] : []),
+    getSharedPluginData: (_ns, k) => (k === "r:p:btn" ? "20:1" : ""),
+    children: [subTxt],
+  };
+  const modal = {
+    id: "30:1", type: "FRAME", name: "ConfirmModal", width: 800, height: 600,
+    relativeTransform: [[1, 0, 500], [0, 1, 200]], absoluteTransform: [[1, 0, 500], [0, 1, 200]],
+    absoluteBoundingBox: { x: 500, y: 200, width: 800, height: 600 },
+    overlayPositionType: "CENTER",
+    overlayBackground: { type: "SOLID_COLOR", color: { r: 0, g: 0, b: 0, a: 0.6 } },
+    overlayBackgroundInteraction: "CLOSE_ON_CLICK_OUTSIDE",
+    annotations: [{ label: "Confirm dialog", labelMarkdown: "**Confirm** dialog", categoryId: "cat-1" }],
+    fills: [{ type: "IMAGE", imageHash: "img-skip-me", visible: true }],
+    children: [],
+  };
+  const conn = {
+    id: "40:1", type: "CONNECTOR", name: "[1] Open modal", width: 300, height: 20,
+    relativeTransform: [[1, 0, 168], [0, 1, 234]], absoluteTransform: [[1, 0, 168], [0, 1, 234]],
+    absoluteBoundingBox: { x: 168, y: 234, width: 300, height: 20 },
+    connectorStart: { endpointNodeId: "20:1", magnet: "RIGHT" },
+    connectorEnd: { endpointNodeId: "30:1", position: { x: 0, y: 300 } },
+    connectorLineType: "ELBOWED",
+    connectorStartStrokeCap: "NONE",
+    connectorEndStrokeCap: "ARROW_LINES",
+    text: { characters: "[1] Open modal", fontSize: 40, fontName: { family: "Inter", style: "Regular" } },
+    getSharedPluginDataKeys: (ns) => (ns === "testns" ? ["r:j:abc:10:0"] : []),
+    getSharedPluginData: (_ns, k) => (k === "r:j:abc:10:0" ? "40:1" : ""),
+    children: [],
+  };
+  const page = wire({
+    id: "0:1", type: "PAGE", name: "Page 1", children: [master, pinInst, modal, conn], selection: [],
+    getSharedPluginDataKeys: (ns) => (ns === "testns" ? ["k:page"] : []),
+    getSharedPluginData: (_ns, k) => (k === "k:page" ? "0:1" : ""),
+  }, byId);
+  let imageBytesFetched = 0;
+  const figma = {
+    fileKey: "fk-full", editorType: "figma", mixed: Symbol("mixed"),
+    __sceneGraph: { get: (id) => (id === "40:1" ? { connectorControlPoints: [{ position: { x: 300, y: 234 }, axis: { x: 1, y: 0 } }] } : null) },
+    root: { name: "FullDoc", children: [page] },
+    currentPage: page,
+    async loadAllPagesAsync() {},
+    getNodeByIdAsync: async (id) => byId.get(id) ?? null,
+    getImageByHash: () => ({ async getBytesAsync() { imageBytesFetched += 1; return Uint8Array.from([1]); } }),
+    base64Encode: (b) => Buffer.from(b).toString("base64"),
+  };
+
+  // Mode 1: Fast structural read with pluginNamespaces + absolute bounds + expanded instances + disableImages/Raster
+  const res = JSON.parse(JSON.stringify(await exportDocument(figma, {
+    payload: { scope: "document", disableRaster: true, disableImages: true, includeAbsoluteBounds: true, expandInstances: true, pluginNamespaces: ["testns"] },
+  })));
+  assert.equal(imageBytesFetched, 0);
+  assert.equal(res.unsupported ?? undefined, undefined, `unexpected unsupported: ${JSON.stringify(res.unsupported)}`);
+  const outPage = res.document.children.find((p) => p.id === "0:1");
+  assert.deepEqual(outPage.sharedPluginData, { testns: { "k:page": "0:1" } });
+
+  const outPin = outPage.children.find((n) => n.id === "20:1");
+  assert.equal(outPin.componentId, "10:0");
+  assert.deepEqual(outPin.absoluteBoundingBox, { x: 100, y: 200, width: 68, height: 68 });
+  assert.deepEqual(outPin.sharedPluginData, { testns: { "r:p:btn": "20:1" } });
+  assert.equal(outPin.children[0].id, "I20:1;10:2");
+  assert.deepEqual(outPin.children[0].sharedPluginData, { testns: { "r:ct:pin": "I20:1;10:2" } });
+
+  const outModal = outPage.children.find((n) => n.id === "30:1");
+  assert.equal(outModal.overlayPositionType, "CENTER");
+  assert.equal(outModal.overlayBackgroundInteraction, "CLOSE_ON_CLICK_OUTSIDE");
+  assert.equal(outModal.annotations[0].label, "Confirm dialog");
+
+  const outConn = outPage.children.find((n) => n.id === "40:1");
+  assert.equal(outConn.type, "CONNECTOR");
+  assert.deepEqual(outConn.connectorStart, { mode: "node-magnet", endpointNodeId: "20:1", magnet: "RIGHT" });
+  assert.deepEqual(outConn.connectorEnd, { mode: "node-position", endpointNodeId: "30:1", position: { x: 0, y: 300 } });
+  assert.equal(outConn.connectorLineType, "ELBOWED");
+  assert.equal(outConn.connectorEndStrokeCap, "ARROW_LINES");
+  assert.deepEqual(outConn.textData, { characters: "[1] Open modal" });
+  assert.equal(outConn.fontSize, 40);
+  assert.deepEqual(outConn.connectorControlPoints, [{ position: { x: 300, y: 234 }, axis: { x: 1, y: 0 } }]);
+  assert.deepEqual(outConn.sharedPluginData, { testns: { "r:j:abc:10:0": "40:1" } });
+
+  // Mode 2: Default options (no pluginNamespaces) keep zero sharedPluginData
+  const resDef = await exportDocument(figma, { disableRaster: true });
+  const defPin = resDef.document.children[0].children.find((n) => n.id === "20:1");
+  assert.equal(defPin.sharedPluginData, undefined);
+  assert.equal(defPin.absoluteBoundingBox, undefined);
+  assert.equal(resDef.unsupported ?? undefined, undefined, `default unsupported: ${JSON.stringify(resDef.unsupported)}`);
+});
+
+test("plugin download hardening transitions directly running -> saved and attaches <a download> without timer hops", () => {
+  const running = reduce(initial, { type: "start" });
+  assert.equal(running.k, "running");
+
+  const saved = reduce(running, { type: "done", bytes: 4096 });
+  assert.equal(saved.k, "saved");
+  assert.equal(saved.bytes, 4096);
+  const chSaved = chrome(saved, 2);
+  assert.equal(chSaved.tone, "saved");
+  assert.equal(chSaved.verb, "Saved");
+  assert.equal(chSaved.meta, "4 KB");
+  assert.equal(chSaved.label, "Saved 4 KB");
+  assert.equal(chSaved.disabled, false);
+  assert.equal(reduce(saved, { type: "settle" }).k, "idle");
+
+  const appJs = readFileSync(join(here, "src", "app.js"), "utf8");
+  assert.equal(appJs.includes("PACK_PAINT_YIELD_MS"), false);
+  assert.equal(appJs.includes("BLOB_REVOKE_DELAY_MS"), false);
+  assert.equal(appJs.includes("packTimer"), false);
+  assert.equal(appJs.includes("hasTransientActivation"), false);
+  const docHandlerSlice = appJs.slice(appJs.indexOf("if (m.type !== 'doc')"), appJs.indexOf("function start(nodeIds)"));
+  assert.equal(docHandlerSlice.includes("setTimeout"), false);
+  const triggerSlice = appJs.slice(appJs.indexOf("function triggerDownload"), appJs.indexOf("window.onmessage"));
+  assert.equal(triggerSlice.includes("setTimeout"), false);
+  assert.equal(triggerSlice.includes("document.body.appendChild"), true);
 });

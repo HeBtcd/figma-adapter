@@ -39,14 +39,15 @@ function parseArgs(argv) {
   if (!args.help && !args.outDir) args.errors.push("--out is required");
   return args;
 }
-function buildReadOnlyExportJobSource(rawJobSource) {
-  if (typeof rawJobSource !== "string" || !rawJobSource.includes("__rtJob")) {
-    throw new Error("upstream export-doc.mjs missing expected globalThis.__rtJob definition");
+function buildReadOnlyExportJobSource(rawJobSource, payload = undefined) {
+  if (typeof rawJobSource !== "string" || !rawJobSource.includes("__rtExportDocument")) {
+    throw new Error("upstream export-doc.browser.js missing expected __rtExportDocument definition");
   }
+  const opts = { payload: payload ?? {}, disableRaster: true };
   return `(async () => {
 ${rawJobSource}
 await window.__figmaPluginApi.loadAllPagesAsync();
-return await globalThis.__rtJob(window.__figmaPluginApi, { disableRaster: true });
+return await globalThis.__rtExportDocument(window.__figmaPluginApi, ${JSON.stringify(opts)});
 })()`;
 }
 function resolveSelections(index, tokens) {
@@ -154,7 +155,7 @@ function mergeTwoDesignDocs(baseDocInput, nextDoc) {
   };
   return out;
 }
-async function runExportForFile(fileKey, components, wrappedJobSource, runner) {
+async function runExportForFile(fileKey, components, rawJobSource, runner) {
   const { bootApi, evalOrThrow, openDoc, withFigmaLock } = resolveRunnerPort(
     runner,
     LIVE_EXPORT_RUNNER_METHODS,
@@ -176,8 +177,7 @@ async function runExportForFile(fileKey, components, wrappedJobSource, runner) {
         throw new Error(`plugin API not ready for ${fileKey}: ${JSON.stringify(boot.ready.error ?? bootReady)}`);
       }
       const runNodes = async (ids) => {
-        const evalCode = `window.__rtPayload = ${JSON.stringify({ fileKey, nodeIds: ids })};
-${wrappedJobSource}`;
+        const evalCode = buildReadOnlyExportJobSource(rawJobSource, { fileKey, nodeIds: ids });
         return await evalOrThrow(pipe, evalCode, 24e4);
       };
       try {
@@ -220,16 +220,15 @@ async function pull(options) {
     throw new Error("invalid component-index: expected { sources: [], components: [] }");
   }
   const byFile = resolveSelections(index, selects);
-  const exportJobPath = resolve(HERE, "..", "plugin", "src", "export-doc.mjs");
+  const exportJobPath = resolve(HERE, "export-doc.browser.js");
   const rawJobSource = readFileSync(exportJobPath, "utf8");
-  const wrappedJobSource = buildReadOnlyExportJobSource(rawJobSource);
   const outDir = resolve(options.outDir);
   mkdirSync(outDir, { recursive: true });
   const manifestSources = [];
   const allSkipped = [];
   for (const [fileKey, components] of byFile.entries()) {
     const sourceMeta = index.sources.find((s) => s.fileKey === fileKey) ?? { fileKey };
-    const { exportedDoc, skipped } = await runExportForFile(fileKey, components, wrappedJobSource, runner);
+    const { exportedDoc, skipped } = await runExportForFile(fileKey, components, rawJobSource, runner);
     allSkipped.push(...skipped);
     if (!exportedDoc) continue;
     const fileDir = join(outDir, fileKey);

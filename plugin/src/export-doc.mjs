@@ -1,4 +1,7 @@
-globalThis.__rtJob = async function (figma, options = {}) {
+import { IMAGE_UNIT_WEIGHT } from "./protocol.js";
+export { IMAGE_UNIT_WEIGHT };
+
+export async function exportDocument(figma, options = {}) {
   const TYPE_MAP = {
     RECTANGLE: "ROUNDED_RECTANGLE", COMPONENT: "SYMBOL", COMPONENT_SET: "COMPONENT_SET",
     INSTANCE: "INSTANCE", FRAME: "FRAME", GROUP: "GROUP", TEXT: "TEXT", VECTOR: "VECTOR",
@@ -41,34 +44,55 @@ globalThis.__rtJob = async function (figma, options = {}) {
     "propsAreBubbled", "exposedInstances", "nestedInstanceResizeEnabled",
     "openTypeFeatures", "listOptions", "indentationLevel", "fontWeight",
     "isAsset", "isExposedInstance", "variantProperties", "handleMirroring",
+    "annotations", "overlayPositionType", "overlayBackground", "overlayBackgroundInteraction",
+    "connectorStart", "connectorEnd", "connectorLineType", "connectorStartStrokeCap",
+    "connectorEndStrokeCap", "text", "textBackground",
   ]);
   const EXTRA_WATCH_KEYS = [
-    "constrainProportions", "devStatus", "annotations", "playbackSettings",
-    "overlayPositionType", "overlayBackground", "overlayBackgroundInteraction",
+    "constrainProportions", "devStatus", "playbackSettings",
   ];
+  const errMsg = (e) => String((e && e.message) || e);
+  const payload = options?.payload ?? {};
+  const disableRaster = Boolean(options?.disableRaster || payload?.disableRaster);
+  const disableImages = Boolean(options?.disableImages || payload?.disableImages);
+  const includeAbsoluteBounds = Boolean(options?.includeAbsoluteBounds || payload?.includeAbsoluteBounds);
+  const expandInstances = Boolean(options?.expandInstances || payload?.expandInstances);
+  const pluginNamespaces = Array.isArray(options?.pluginNamespaces)
+    ? options.pluginNamespaces.filter((s) => typeof s === "string" && s.length > 0)
+    : Array.isArray(payload?.pluginNamespaces)
+      ? payload.pluginNamespaces.filter((s) => typeof s === "string" && s.length > 0)
+      : [];
 
   const metaErrors = {};
   let fileKey = null;
   let editorType = null;
   let rootName = null;
-  try { fileKey = figma.fileKey ?? null; } catch (e) { metaErrors.fileKey = String((e && e.message) || e); }
-  try { editorType = figma.editorType ?? null; } catch (e) { metaErrors.editorType = String((e && e.message) || e); }
-  try { rootName = figma.root?.name ?? null; } catch (e) { metaErrors.rootName = String((e && e.message) || e); }
+  try { fileKey = figma.fileKey ?? null; } catch (e) { metaErrors.fileKey = errMsg(e); }
+  try { editorType = figma.editorType ?? null; } catch (e) { metaErrors.editorType = errMsg(e); }
+  try { rootName = figma.root?.name ?? null; } catch (e) { metaErrors.rootName = errMsg(e); }
   let fileKeySource = fileKey ? "plugin" : "none";
 
-  const onProgress = typeof globalThis.__rtOnProgress === "function" ? globalThis.__rtOnProgress : null;
-  const onImageRaw = typeof globalThis.__rtOnImage === "function" ? globalThis.__rtOnImage : null;
-  const onSnapshot = typeof globalThis.__rtOnSnapshot === "function" ? globalThis.__rtOnSnapshot : null;
-  // Image byte read (~getBytesAsync) relative to GPU raster/preview readback (~exportAsync = 1.0).
-  const IMAGE_UNIT_WEIGHT = 0.2;
+  const onProgress = typeof options?.onProgress === "function" ? options.onProgress : null;
+  const onImageRaw = typeof options?.onImage === "function" ? options.onImage : null;
+  const onSnapshot = typeof options?.onSnapshot === "function" ? options.onSnapshot : null;
+  const isCancelledOpt = typeof options?.isCancelled === "function" ? options.isCancelled : null;
+  const checkCancelled = () => {
+    if (isCancelledOpt && isCancelledOpt()) {
+      const err = new Error("Export cancelled");
+      err.cancelled = true;
+      throw err;
+    }
+  };
   // Cooperative 12ms time slice keeps QuickJS under a 16.6ms 60fps frame budget during heavy scans.
   const YIELD_BUDGET_MS = 12;
   let lastYield = Date.now();
   const maybeYield = async () => {
+    checkCancelled();
     if (typeof setTimeout !== "function") return;
     const now = Date.now();
     if (now - lastYield < YIELD_BUDGET_MS) return;
     await new Promise((r) => setTimeout(r, 0));
+    checkCancelled();
     lastYield = Date.now();
   };
   let done = 0;
@@ -101,7 +125,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
     else imageFiles.push({ path, b64 });
   };
 
-  const sizeOf = (n) => 1 + (n.type === "INSTANCE" ? 0 : (n.children ?? []).reduce((a, c) => a + sizeOf(c), 0));
+  const sizeOf = (n) => 1 + (n.type === "INSTANCE" && !expandInstances ? 0 : (n.children ?? []).reduce((a, c) => a + sizeOf(c), 0));
 
   const mapColor = (c, a) => (c ? { r: c.r, g: c.g, b: c.b, a: a ?? c.a ?? 1 } : undefined);
   const relative = (p, c) => {
@@ -206,7 +230,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
       return [n.cornerRadius];
     };
     const needsRaster = (n) => {
-      if (options?.disableRaster) return false;
+      if (disableRaster) return false;
       if (RASTER_TYPES.has(n.type)) return true;
       if (!["RECTANGLE", "FRAME"].includes(n.type)) return false;
       return visibleFill(n) && radiiOf(n).some((r) => typeof r === "number" && r > 0);
@@ -237,7 +261,8 @@ globalThis.__rtJob = async function (figma, options = {}) {
       for (const k of LOOK_KEYS) {
         try {
           if (k in n) o[k] = n[k] === figma.mixed ? "mixed" : n[k];
-        } catch {
+        } catch (e) {
+          recordUnsupported(n.id, `look.${k}`, errMsg(e));
           o[k] = "__throws__";
         }
       }
@@ -261,13 +286,13 @@ globalThis.__rtJob = async function (figma, options = {}) {
       return idx.get(id) ?? null;
     };
     const queueInstanceRasters = async (inst, mc) => {
-      if (options?.disableRaster || !mc) return;
+      if (disableRaster || !mc) return;
       const walk = async (container, activeMc) => {
         for (const c of container.children ?? []) {
           await maybeYield();
           if (c.type === "INSTANCE") {
             let nestedMc = null;
-            try { nestedMc = await c.getMainComponentAsync(); } catch {}
+            try { nestedMc = await c.getMainComponentAsync(); } catch (e) { recordUnsupported(c.id, "mainComponent", errMsg(e)); }
             if (nestedMc) await walk(c, nestedMc);
             continue;
           }
@@ -334,6 +359,45 @@ globalThis.__rtJob = async function (figma, options = {}) {
         windingRule: p.windingRule === "ODD" ? "EVENODD" : "NONZERO",
         ...(p.overrideID !== undefined ? { overrideID: p.overrideID } : {}),
       }));
+
+    const pt = (p) => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? { x: p.x, y: p.y } : null);
+    const mapConnectorEndpoint = (ep) => {
+      if (!ep || typeof ep !== "object") return null;
+      if (ep.mode === "position" && pt(ep.position)) return { mode: "position", position: pt(ep.position) };
+      if (ep.mode === "node-magnet" && typeof ep.endpointNodeId === "string" && typeof ep.magnet === "string") {
+        return { mode: "node-magnet", endpointNodeId: ep.endpointNodeId, magnet: ep.magnet };
+      }
+      if (ep.mode === "node-position" && typeof ep.endpointNodeId === "string" && pt(ep.position)) {
+        return { mode: "node-position", endpointNodeId: ep.endpointNodeId, position: pt(ep.position) };
+      }
+      if (typeof ep.endpointNodeId === "string" && ep.endpointNodeId) {
+        if (pt(ep.position) && (!ep.magnet || ep.magnet === "NONE")) {
+          return { mode: "node-position", endpointNodeId: ep.endpointNodeId, position: pt(ep.position) };
+        }
+        if (typeof ep.magnet === "string") return { mode: "node-magnet", endpointNodeId: ep.endpointNodeId, magnet: ep.magnet };
+        if (pt(ep.position)) return { mode: "node-position", endpointNodeId: ep.endpointNodeId, position: pt(ep.position) };
+      }
+      if (pt(ep.position)) return { mode: "position", position: pt(ep.position) };
+      return null;
+    };
+    const readSharedPluginData = (n) => {
+      if (!pluginNamespaces.length || typeof n?.getSharedPluginDataKeys !== "function" || typeof n?.getSharedPluginData !== "function") {
+        return null;
+      }
+      const out = {};
+      for (const ns of pluginNamespaces) {
+        let keys;
+        try { keys = [...n.getSharedPluginDataKeys(ns)].sort(); } catch (e) { recordUnsupported(n.id, `sharedPluginData.${ns}`, errMsg(e)); continue; }
+        const rec = {};
+        for (const k of keys) {
+          let v;
+          try { v = n.getSharedPluginData(ns, k); } catch (e) { recordUnsupported(n.id, `sharedPluginData.${ns}`, errMsg(e)); continue; }
+          if (typeof v === "string" && v !== "") rec[k] = v;
+        }
+        if (Object.keys(rec).length) out[ns] = rec;
+      }
+      return Object.keys(out).length ? out : null;
+    };
 
     const membersOf = (n) => {
       const d = {};
@@ -579,12 +643,16 @@ globalThis.__rtJob = async function (figma, options = {}) {
         if (mixed.length && typeof n.getStyledTextSegments === "function") {
           try {
             segs = n.getStyledTextSegments(mixed);
-          } catch {
+          } catch (firstErr) {
             const safeKeys = mixed.filter((k) => k !== "paragraphSpacing" && k !== "paragraphIndent");
-            try {
-              segs = safeKeys.length ? n.getStyledTextSegments(safeKeys) : [];
-            } catch (e) {
-              recordUnsupported(n.id, "styledTextSegments", String((e && e.message) || e));
+            if (safeKeys.length > 0) {
+              try {
+                segs = n.getStyledTextSegments(safeKeys);
+              } catch (e) {
+                recordUnsupported(n.id, "styledTextSegments", errMsg(e));
+              }
+            } else {
+              recordUnsupported(n.id, "styledTextSegments", errMsg(firstErr));
             }
           }
         }
@@ -619,6 +687,62 @@ globalThis.__rtJob = async function (figma, options = {}) {
         if (n.textAlignVertical) d.textAlignVertical = n.textAlignVertical;
         if (n.textAutoResize) d.textAutoResize = n.textAutoResize;
       }
+
+      if (includeAbsoluteBounds && n.type !== "PAGE") {
+        const b = n.absoluteBoundingBox;
+        if (b && Number.isFinite(b.x) && Number.isFinite(b.y) && Number.isFinite(b.width) && Number.isFinite(b.height)) {
+          d.absoluteBoundingBox = { x: b.x, y: b.y, width: b.width, height: b.height };
+        }
+        if ("absoluteTransform" in n && Array.isArray(n.absoluteTransform) && n.absoluteTransform.length >= 2) {
+          const at = n.absoluteTransform;
+          if (Array.isArray(at[0]) && Array.isArray(at[1])) {
+            d.absoluteTransform = [at[0][0], at[0][1], at[0][2], at[1][0], at[1][1], at[1][2]];
+          }
+        }
+      }
+      if ("annotations" in n) {
+        if (Array.isArray(n.annotations) && n.annotations.length > 0) {
+          d.annotations = n.annotations.map((a) => ({
+            label: typeof a?.label === "string" ? a.label : null,
+            labelMarkdown: typeof a?.labelMarkdown === "string" ? a.labelMarkdown : null,
+            categoryId: typeof a?.categoryId === "string" ? a.categoryId : null,
+          }));
+        }
+      }
+      if (typeof n.overlayPositionType === "string" && n.overlayPositionType) d.overlayPositionType = n.overlayPositionType;
+      if (n.overlayBackground && typeof n.overlayBackground === "object") d.overlayBackground = n.overlayBackground;
+      if (typeof n.overlayBackgroundInteraction === "string" && n.overlayBackgroundInteraction) {
+        d.overlayBackgroundInteraction = n.overlayBackgroundInteraction;
+      }
+      if (n.type === "CONNECTOR") {
+        const cs = mapConnectorEndpoint(n.connectorStart);
+        if (cs) d.connectorStart = cs;
+        const ce = mapConnectorEndpoint(n.connectorEnd);
+        if (ce) d.connectorEnd = ce;
+        if (typeof n.connectorLineType === "string") d.connectorLineType = n.connectorLineType;
+        if (typeof n.connectorStartStrokeCap === "string") d.connectorStartStrokeCap = n.connectorStartStrokeCap;
+        if (typeof n.connectorEndStrokeCap === "string") d.connectorEndStrokeCap = n.connectorEndStrokeCap;
+        if (n.text && typeof n.text.characters === "string") {
+          d.textData = { characters: n.text.characters };
+          if (typeof n.text.fontSize === "number" && Number.isFinite(n.text.fontSize)) d.fontSize = n.text.fontSize;
+          if (n.text.fontName && typeof n.text.fontName === "object" && typeof n.text.fontName.family === "string") {
+            d.fontName = { family: n.text.fontName.family, style: n.text.fontName.style ?? "Regular" };
+          }
+        }
+        try {
+          const rawCp = figma.__sceneGraph?.get?.(n.id)?.connectorControlPoints;
+          if (Array.isArray(rawCp)) {
+            const cps = rawCp
+              .filter((cp) => pt(cp?.position) && pt(cp?.axis))
+              .map((cp) => ({ position: pt(cp.position), axis: pt(cp.axis) }));
+            d.connectorControlPoints = cps;
+          }
+        } catch (e) {
+          recordUnsupported(n.id, "connectorControlPoints", errMsg(e));
+        }
+      }
+      const spd = readSharedPluginData(n);
+      if (spd) d.sharedPluginData = spd;
 
       if (n.type === "VECTOR" || n.type === "BOOLEAN_OPERATION") {
         let vp;
@@ -899,6 +1023,18 @@ globalThis.__rtJob = async function (figma, options = {}) {
         }
         let mc = null;
         try { mc = await n.getMainComponentAsync(); } catch (e) { recordUnsupported(n.id, "mainComponent", String((e && e.message) || e)); }
+        if (expandInstances) {
+          if (mc) d.componentId = mc.id;
+          else if (!unsupported.some((u) => u.id === n.id && u.member === "mainComponent")) {
+            d.componentExternal = true;
+            recordUnsupported(n.id, "mainComponent", "instance has no main component");
+          }
+          if (Array.isArray(n.children) && n.children.length) {
+            d.children = [];
+            for (const c of n.children) d.children.push(await toView(c, forMaster));
+          }
+          return d;
+        }
         if (!mc) {
           d["componentExternal"] = true;
           recordUnsupported(n.id, "mainComponent", "instance has no main component");
@@ -944,16 +1080,23 @@ globalThis.__rtJob = async function (figma, options = {}) {
 
     const exportedFlat = [];
     const children = [];
+    checkCancelled();
+    const MAX_STAGE_SNAPSHOTS = 4;
+    const SINGLE_SNAP_MAX_W = 560;
+    const MULTI_SNAP_MAX_W = 280;
     if (onSnapshot) {
-      let snapRoot = null;
+      const snapRoots = [];
+      const seenSnapIds = new Set();
       const preferredId = figma.currentPage?.id;
       const orderedInputs = preferredId
         ? [...inputs.filter((inp) => inp.id === preferredId), ...inputs.filter((inp) => inp.id !== preferredId)]
         : inputs;
       for (const inp of orderedInputs) {
-        for (const r of inp.roots ?? []) {
+        for (const r of pruneOverlappingRoots(inp.roots ?? [])) {
           if (
             r
+            && r.id
+            && !seenSnapIds.has(r.id)
             && r.visible !== false
             && typeof r.exportAsync === "function"
             && Number.isFinite(r.width)
@@ -961,19 +1104,28 @@ globalThis.__rtJob = async function (figma, options = {}) {
             && r.width > 0
             && r.height > 0
           ) {
-            snapRoot = r;
-            break;
+            seenSnapIds.add(r.id);
+            snapRoots.push(r);
+            if (snapRoots.length >= MAX_STAGE_SNAPSHOTS) break;
           }
         }
-        if (snapRoot) break;
+        if (snapRoots.length >= MAX_STAGE_SNAPSHOTS) break;
       }
-      if (snapRoot) {
-        try {
-          const snapW = Math.max(1, Math.min(560, Math.round(snapRoot.width * 2)));
-          const snapBytes = await snapRoot.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: snapW } });
-          onSnapshot(figma.base64Encode(snapBytes), snapRoot.width, snapRoot.height);
-          await maybeYield();
-        } catch {}
+      if (snapRoots.length > 0) {
+        const maxW = snapRoots.length === 1 ? SINGLE_SNAP_MAX_W : MULTI_SNAP_MAX_W;
+        for (let i = 0; i < snapRoots.length; i += 1) {
+          checkCancelled();
+          const r = snapRoots[i];
+          try {
+            const snapW = Math.max(1, Math.min(maxW, Math.round(r.width * 2)));
+            const snapBytes = await r.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: snapW } });
+            onSnapshot(figma.base64Encode(snapBytes), r.width, r.height, { index: i, total: snapRoots.length });
+            await maybeYield();
+          } catch (err) {
+            if (err && err.cancelled) throw err;
+            recordUnsupported(r.id, "snapshot", errMsg(err));
+          }
+        }
       }
     }
     enterPhase("scan", 0);
@@ -982,11 +1134,18 @@ globalThis.__rtJob = async function (figma, options = {}) {
       const prunedRoots = pruneOverlappingRoots(input.roots);
       const view = [];
       for (const r of prunedRoots) view.push(await toView(r, false));
-      children.push({ id: input.id, type: "CANVAS", name: input.name, children: view });
+      const canvasSpd = input.page ? readSharedPluginData(input.page) : null;
+      children.push({
+        id: input.id,
+        type: "CANVAS",
+        name: input.name,
+        ...(canvasSpd ? { sharedPluginData: canvasSpd } : {}),
+        children: view,
+      });
       exportedFlat.push(...prunedRoots);
     }
 
-    const imageTotal = Object.keys(images).length;
+    const imageTotal = disableImages ? 0 : Object.keys(images).length;
     const rasterTotal = rasterNodes.length;
     const exportedRootIds = new Set(exportedFlat.map((r) => r.id));
     const previewCandidates = new Set();
@@ -1004,7 +1163,8 @@ globalThis.__rtJob = async function (figma, options = {}) {
 
     total += imageTotal;
     if (imageTotal > 0) enterPhase("images", imageTotal);
-    for (const h of Object.keys(images)) {
+    if (!disableImages) for (const h of Object.keys(images)) {
+      checkCancelled();
       const img = figma.getImageByHash(h);
       if (!img) {
         recordUnsupported(h, "image.bytes", "getImageByHash returned null");
@@ -1039,6 +1199,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
     total += rasterTotal;
     if (rasterTotal > 0) enterPhase("rasters", rasterTotal);
     for (const entry of rasterNodes) {
+      checkCancelled();
       const n = entry.node ?? entry;
       const key = entry.key ?? n.id;
       const layerName = n.name ?? "";
@@ -1068,6 +1229,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
       total += previewTotal;
       if (previewTotal > 0) enterPhase("previews", previewTotal);
       for (const [id, mc] of masterNodes) {
+        checkCancelled();
         if (exportedRootIds.has(id) || previewedIds.has(id)) continue;
         previewedIds.add(id);
         let bytes;
@@ -1090,6 +1252,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
         progress(mc.name ?? "");
       }
       for (const r of exportedFlat) {
+        checkCancelled();
         if (previewedIds.has(r.id) || typeof r.exportAsync !== "function") continue;
         previewedIds.add(r.id);
         let bytes;
@@ -1169,7 +1332,6 @@ globalThis.__rtJob = async function (figma, options = {}) {
     ...(r.imageFiles.length ? { _imageFiles: r.imageFiles } : {}),
   });
 
-  const payload = globalThis.__rtPayload ?? {};
   if (!fileKey && typeof payload.fileKey === "string" && payload.fileKey) {
     fileKey = payload.fileKey;
     fileKeySource = "link";
@@ -1177,10 +1339,13 @@ globalThis.__rtJob = async function (figma, options = {}) {
 
   if (payload.scope === "document") {
     const allPages = [...figma.root.children];
+    if (typeof figma.loadAllPagesAsync === "function" && allPages.some((p) => p !== figma.currentPage && typeof p.loadAsync !== "function")) {
+      await figma.loadAllPagesAsync();
+    }
     const inputs = [];
     for (const page of allPages) {
-      if (page !== figma.currentPage) await page.loadAsync();
-      inputs.push({ id: page.id, name: page.name, roots: [...page.children] });
+      if (page !== figma.currentPage && typeof page.loadAsync === "function") await page.loadAsync();
+      inputs.push({ id: page.id, name: page.name, page, roots: [...page.children] });
     }
     total = inputs.reduce((a, input) => a + input.roots.reduce((x, r) => x + sizeOf(r), 0), 0);
     progress();
@@ -1216,7 +1381,7 @@ globalThis.__rtJob = async function (figma, options = {}) {
   const exported = roots.length ? roots : [...figma.currentPage.children];
   total = exported.reduce((a, r) => a + sizeOf(r), 0);
   progress();
-  const input = { id: figma.currentPage.id, name: figma.currentPage.name, roots: exported };
+  const input = { id: figma.currentPage.id, name: figma.currentPage.name, page: figma.currentPage, roots: exported };
   const r = await extractScope([input], scope !== "page");
   return assemble(r, { scope });
-};
+}

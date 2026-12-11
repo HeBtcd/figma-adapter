@@ -182,7 +182,7 @@ test("pull and push fail closed when no runner port is supplied and run cleanly 
 
   const byFile = resolveSelections(readJson(indexPath), ["10:1"]);
   assert.equal(byFile.get(fileKey).length, 1);
-  assert.match(buildReadOnlyExportJobSource(readFileSync(join(repoRoot, "plugin", "src", "export-doc.mjs"), "utf8")), /__rtJob/);
+  assert.match(buildReadOnlyExportJobSource(readFileSync(join(repoRoot, "restore", "export-doc.browser.js"), "utf8")), /__rtExportDocument/);
   assert.equal(resolveTargetFileKey("https://www.figma.com/design/AbCdEfGhIj1234/Copy"), "AbCdEfGhIj1234");
   assert.equal(resolveTargetFileKey("new"), "new");
 

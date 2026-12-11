@@ -26,6 +26,14 @@ export const BUNDLES = {
     target: "es2020",
     minify: true,
   },
+  exportDoc: {
+    entry: join(ADAPTER, "plugin", "src", "export-doc.browser.mjs"),
+    out: join(RESTORE, "export-doc.browser.js"),
+    platform: "browser",
+    format: "iife",
+    target: "es2020",
+    minify: true,
+  },
 };
 
 const require = createRequire(join(ADAPTER, "package.json"));
