@@ -1,6 +1,22 @@
 import { IMAGE_UNIT_WEIGHT } from "./protocol.js";
 export { IMAGE_UNIT_WEIGHT };
 
+// Run async fn over items with bounded concurrency; results land in input order.
+// Overlaps the native-side latency (render, byte transfer) that dominates exportAsync/getBytesAsync.
+async function mapConcurrent(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next;
+      next += 1;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, Math.max(1, items.length)) }, () => worker()));
+  return out;
+}
+
 export async function exportDocument(figma, options = {}) {
   const TYPE_MAP = {
     RECTANGLE: "ROUNDED_RECTANGLE", COMPONENT: "SYMBOL", COMPONENT_SET: "COMPONENT_SET",
@@ -158,6 +174,18 @@ export async function exportDocument(figma, options = {}) {
     const images = {};
     const imageFiles = [];
     const masters = new Map();
+    // Master member serializations are immutable snapshots, and the same master is compared
+    // against every instance: cache the master side of each JSON.stringify comparison per member key.
+    const jsonCache = new WeakMap();
+    const cachedJson = (owner, key) => {
+      let m = jsonCache.get(owner);
+      if (!m) {
+        m = new Map();
+        jsonCache.set(owner, m);
+      }
+      if (!m.has(key)) m.set(key, JSON.stringify(owner[key]));
+      return m.get(key);
+    };
     const masterNodes = new Map();
     const birthStamped = new Set();
     const setOf = new Map();
@@ -973,7 +1001,7 @@ export async function exportDocument(figma, options = {}) {
             for (const [k, v] of Object.entries(shown)) {
               if (k === "fillGeometry" && (!Array.isArray(v) || !v.length)) continue;
               if (Object.prototype.hasOwnProperty.call(ovEntry, k)) continue;
-              if (JSON.stringify(v) !== JSON.stringify(compareTarget[k])) derivedEntry[k] = v;
+              if (JSON.stringify(v) !== cachedJson(compareTarget, k)) derivedEntry[k] = v;
             }
             if (Object.keys(derivedEntry).length > 1) derivedOut.push(derivedEntry);
           }
@@ -981,7 +1009,7 @@ export async function exportDocument(figma, options = {}) {
           if (masterChild) {
             for (const [k, v] of Object.entries(shown)) {
               if (k === "fillGeometry" && (!Array.isArray(v) || !v.length)) continue;
-              if (JSON.stringify(v) !== JSON.stringify(masterChild[k])) ovEntry[k] = v;
+              if (JSON.stringify(v) !== cachedJson(masterChild, k)) ovEntry[k] = v;
             }
           } else {
             for (const [k, v] of Object.entries(shown)) {
@@ -1113,18 +1141,22 @@ export async function exportDocument(figma, options = {}) {
       }
       if (snapRoots.length > 0) {
         const maxW = snapRoots.length === 1 ? SINGLE_SNAP_MAX_W : MULTI_SNAP_MAX_W;
-        for (let i = 0; i < snapRoots.length; i += 1) {
+        const snaps = await mapConcurrent(snapRoots, MAX_STAGE_SNAPSHOTS, async (r, i) => {
           checkCancelled();
-          const r = snapRoots[i];
           try {
             const snapW = Math.max(1, Math.min(maxW, Math.round(r.width * 2)));
             const snapBytes = await r.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: snapW } });
-            onSnapshot(figma.base64Encode(snapBytes), r.width, r.height, { index: i, total: snapRoots.length });
-            await maybeYield();
+            return { b64: figma.base64Encode(snapBytes), w: r.width, h: r.height, i };
           } catch (err) {
             if (err && err.cancelled) throw err;
             recordUnsupported(r.id, "snapshot", errMsg(err));
+            return null;
           }
+        });
+        for (const s of snaps) {
+          if (!s) continue;
+          checkCancelled();
+          onSnapshot(s.b64, s.w, s.h, { index: s.i, total: snapRoots.length });
         }
       }
     }
@@ -1163,64 +1195,81 @@ export async function exportDocument(figma, options = {}) {
 
     total += imageTotal;
     if (imageTotal > 0) enterPhase("images", imageTotal);
-    if (!disableImages) for (const h of Object.keys(images)) {
-      checkCancelled();
-      const img = figma.getImageByHash(h);
-      if (!img) {
-        recordUnsupported(h, "image.bytes", "getImageByHash returned null");
-        delete images[h];
+    if (!disableImages) {
+      // Batches overlap native byte-fetch latency within a batch while emission order and peak memory stay bounded.
+      const IMAGE_BATCH = 8;
+      const hashes = Object.keys(images);
+      const bumpImage = () => {
         weightDone += IMAGE_UNIT_WEIGHT;
         done += 1;
         stageDone += 1;
         progress();
-        continue;
+      };
+      for (let start = 0; start < hashes.length; start += IMAGE_BATCH) {
+        checkCancelled();
+        const batch = await mapConcurrent(hashes.slice(start, start + IMAGE_BATCH), IMAGE_BATCH, async (h) => {
+          const img = figma.getImageByHash(h);
+          if (!img) {
+            recordUnsupported(h, "image.bytes", "getImageByHash returned null");
+            delete images[h];
+            bumpImage();
+            return null;
+          }
+          let bytes;
+          try {
+            bytes = await img.getBytesAsync();
+          } catch (e) {
+            recordUnsupported(h, "image.bytes", String((e && e.message) || e));
+            delete images[h];
+            bumpImage();
+            return null;
+          }
+          const path = `images/${h}${extOf(bytes)}`;
+          images[h] = path;
+          const b64 = figma.base64Encode(bytes);
+          bumpImage();
+          return { path, b64 };
+        });
+        for (const f of batch) {
+          if (f) emitUniqueImage(f.path, f.b64);
+        }
       }
-      let bytes;
-      try {
-        bytes = await img.getBytesAsync();
-      } catch (e) {
-        recordUnsupported(h, "image.bytes", String((e && e.message) || e));
-        delete images[h];
-        weightDone += IMAGE_UNIT_WEIGHT;
-        done += 1;
-        stageDone += 1;
-        progress();
-        continue;
-      }
-      images[h] = `images/${h}${extOf(bytes)}`;
-      emitUniqueImage(images[h], figma.base64Encode(bytes));
-      weightDone += IMAGE_UNIT_WEIGHT;
-      done += 1;
-      stageDone += 1;
-      progress();
     }
 
     const rasters = {};
     total += rasterTotal;
     if (rasterTotal > 0) enterPhase("rasters", rasterTotal);
-    for (const entry of rasterNodes) {
+    const RASTER_BATCH = 4;
+    for (let start = 0; start < rasterNodes.length; start += RASTER_BATCH) {
       checkCancelled();
-      const n = entry.node ?? entry;
-      const key = entry.key ?? n.id;
-      const layerName = n.name ?? "";
-      let bytes;
-      try {
-        bytes = await n.exportAsync({ format: "PNG", constraint: { type: "SCALE", value: 2 } });
-      } catch (e) {
-        recordUnsupported(key, "raster", String((e && e.message) || e));
-        weightDone += 1;
-        done += 1;
-        stageDone += 1;
-        progress(layerName);
-        continue;
+      const batch = await mapConcurrent(rasterNodes.slice(start, start + RASTER_BATCH), RASTER_BATCH, async (entry) => {
+        const n = entry.node ?? entry;
+        const key = entry.key ?? n.id;
+        const layerName = n.name ?? "";
+        const bump = () => {
+          weightDone += 1;
+          done += 1;
+          stageDone += 1;
+          progress(layerName);
+        };
+        let bytes;
+        try {
+          bytes = await n.exportAsync({ format: "PNG", constraint: { type: "SCALE", value: 2 } });
+        } catch (e) {
+          recordUnsupported(key, "raster", String((e && e.message) || e));
+          bump();
+          return null;
+        }
+        const p = `rasters/${key.replace(/[:;]/g, "-")}.png`;
+        const b64 = figma.base64Encode(bytes);
+        bump();
+        return { p, b64, key };
+      });
+      for (const f of batch) {
+        if (!f) continue;
+        emitUniqueImage(f.p, f.b64);
+        rasters[f.key] = f.p;
       }
-      const p = `rasters/${key.replace(/[:;]/g, "-")}.png`;
-      emitUniqueImage(p, figma.base64Encode(bytes));
-      rasters[key] = p;
-      weightDone += 1;
-      done += 1;
-      stageDone += 1;
-      progress(layerName);
     }
 
     const previews = {};
@@ -1228,51 +1277,45 @@ export async function exportDocument(figma, options = {}) {
       const previewedIds = new Set();
       total += previewTotal;
       if (previewTotal > 0) enterPhase("previews", previewTotal);
+      const jobs = [];
       for (const [id, mc] of masterNodes) {
-        checkCancelled();
         if (exportedRootIds.has(id) || previewedIds.has(id)) continue;
         previewedIds.add(id);
-        let bytes;
-        try {
-          bytes = await mc.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: Math.max(1, Math.min(480, Math.round(mc.width))) } });
-        } catch (e) {
-          recordUnsupported(id, "preview", String((e && e.message) || e));
-          weightDone += 1;
-          done += 1;
-          stageDone += 1;
-          progress(mc.name ?? "");
-          continue;
-        }
-        const path = `previews/${id.replace(/[:;]/g, "-")}.png`;
-        emitUniqueImage(path, figma.base64Encode(bytes));
-        previews[id] = path;
-        weightDone += 1;
-        done += 1;
-        stageDone += 1;
-        progress(mc.name ?? "");
+        jobs.push({ id, n: mc, cap: 480 });
       }
       for (const r of exportedFlat) {
-        checkCancelled();
         if (previewedIds.has(r.id) || typeof r.exportAsync !== "function") continue;
         previewedIds.add(r.id);
-        let bytes;
-        try {
-          bytes = await r.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: Math.max(1, Math.min(1920, Math.round(r.width))) } });
-        } catch (e) {
-          recordUnsupported(r.id, "preview", String((e && e.message) || e));
-          weightDone += 1;
-          done += 1;
-          stageDone += 1;
-          progress(r.name ?? "");
-          continue;
+        jobs.push({ id: r.id, n: r, cap: 1920 });
+      }
+      const PREVIEW_BATCH = 4;
+      for (let start = 0; start < jobs.length; start += PREVIEW_BATCH) {
+        checkCancelled();
+        const batch = await mapConcurrent(jobs.slice(start, start + PREVIEW_BATCH), PREVIEW_BATCH, async (job) => {
+          const bump = () => {
+            weightDone += 1;
+            done += 1;
+            stageDone += 1;
+            progress(job.n.name ?? "");
+          };
+          let bytes;
+          try {
+            bytes = await job.n.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: Math.max(1, Math.min(job.cap, Math.round(job.n.width))) } });
+          } catch (e) {
+            recordUnsupported(job.id, "preview", String((e && e.message) || e));
+            bump();
+            return null;
+          }
+          const path = `previews/${job.id.replace(/[:;]/g, "-")}.png`;
+          const b64 = figma.base64Encode(bytes);
+          bump();
+          return { path, b64, id: job.id };
+        });
+        for (const f of batch) {
+          if (!f) continue;
+          emitUniqueImage(f.path, f.b64);
+          previews[f.id] = f.path;
         }
-        const path = `previews/${r.id.replace(/[:;]/g, "-")}.png`;
-        emitUniqueImage(path, figma.base64Encode(bytes));
-        previews[r.id] = path;
-        weightDone += 1;
-        done += 1;
-        stageDone += 1;
-        progress(r.name ?? "");
       }
     }
 
