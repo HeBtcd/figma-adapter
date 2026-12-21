@@ -39,6 +39,6 @@
     "esbuild": "^0.28.2"
   },
   "dependencies": {
-    "figma-format": "github:HeBtcd/figma-format#v0.3.0"
+    "figma-format": "github:HeBtcd/figma-format"
   }
 }
