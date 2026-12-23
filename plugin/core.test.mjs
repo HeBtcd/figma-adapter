@@ -284,7 +284,7 @@ test("Iron Core mutation testing achieves 100% mutant kill rate across zip.js, p
       .replaceAll("'./panel.js'", JSON.stringify(srcUrl("panel.js")));
 
   const importMutant = async (rel, find, repl) => {
-    const raw = readFileSync(join(here, "src", rel), "utf8");
+    const raw = readFileSync(join(here, "src", rel), "utf8").replace(/\r\n/g, "\n");
     assert.ok(raw.includes(find), `mutant target not found in ${rel}: ${find}`);
     const mutated = rewriteImports(raw.replace(find, repl));
     const url = `data:text/javascript;base64,${Buffer.from(mutated, "utf8").toString("base64")}`;
