@@ -33,7 +33,7 @@
   },
   "scripts": {
     "build": "node build/bundles.mjs && node plugin/build.mjs",
-    "test": "node --test translator/e2e.test.mjs restore/restore.test.mjs restore/restore-contract.test.mjs plugin/core.test.mjs plugin/plugin.test.mjs"
+    "test": "node --test translator/e2e.test.mjs restore/restore.test.mjs restore/restore-contract.test.mjs plugin/core.test.mjs plugin/plugin.test.mjs plugin/scan.test.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

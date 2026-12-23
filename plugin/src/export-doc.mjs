@@ -107,7 +107,8 @@ export async function exportDocument(figma, options = {}) {
     if (typeof setTimeout !== "function") return;
     const now = Date.now();
     if (now - lastYield < YIELD_BUDGET_MS) return;
-    await new Promise((r) => setTimeout(r, 0));
+    if (typeof options.yieldToHost === "function") await options.yieldToHost();
+    else await new Promise((r) => setTimeout(r, 0));
     checkCancelled();
     lastYield = Date.now();
   };
@@ -456,7 +457,7 @@ export async function exportDocument(figma, options = {}) {
       return Object.keys(out).length ? out : null;
     };
 
-    const membersOf = (n) => {
+    const readMembers = (n) => {
       const d = {};
       const mixedFields = [];
       d.type = TYPE_MAP[n.type] ?? n.type;
@@ -867,6 +868,28 @@ export async function exportDocument(figma, options = {}) {
       return d;
     };
 
+    // Opt in from the desktop plugin. Without this adapter the shared
+    // exporter retains its original behavior. Only memoize inside the
+    // current outermost instance, never by layer ID or across exports.
+    const snapshotNode = typeof options.snapshotNode === "function" ? options.snapshotNode : null;
+    let instanceReads = null;
+    const membersOf = (source) => {
+      if (!snapshotNode) return readMembers(source);
+      const saved = instanceReads?.get(source);
+      if (saved) {
+        // Image references are already in the export's shared image table.
+        // Keep diagnostics per visit, in the same order as uncached reads.
+        for (const entry of saved.diagnostics) unsupported.push(entry);
+        return saved.fields;
+      }
+      const first = unsupported.length;
+      const fields = readMembers(snapshotNode(source));
+      if (instanceReads) {
+        instanceReads.set(source, { fields, diagnostics: unsupported.slice(first) });
+      }
+      return fields;
+    };
+
     const OVERRIDE_FIELD_MAP = {
       fills: ["fillPaints", "mixedFields"],
       strokes: ["strokePaints", "mixedFields"],
@@ -1132,7 +1155,14 @@ export async function exportDocument(figma, options = {}) {
     };
 
     const toView = async (n, forMaster, expandChildren = false) => {
-      const d = await toViewRaw(n, forMaster, expandChildren);
+      const startsInstance = snapshotNode && !instanceReads && n.type === "INSTANCE";
+      if (startsInstance) instanceReads = new WeakMap();
+      let d;
+      try {
+        d = await toViewRaw(n, forMaster, expandChildren);
+      } finally {
+        if (startsInstance) instanceReads = null;
+      }
       scanNodes += 1;
       if (!forMaster) stageDone += 1;
       progress();
@@ -1233,6 +1263,40 @@ export async function exportDocument(figma, options = {}) {
     weightDone = 0;
     weightTotal = IMAGE_UNIT_WEIGHT * imageTotal + rasterTotal + previewTotal;
 
+    // Start small component previews alongside asset work. Publish them only
+    // during the normal preview phase, in original order. Root previews can
+    // be much larger and remain on demand. Stop admitting speculative work
+    // once 12 MiB has completed, plus at most four in-flight previews.
+    const prepared = new Map();
+    const PREVIEW_PREFETCH_BYTES = 12 * 1024 * 1024;
+    let stopPreparing = false;
+    const renderPreview = async (job) => {
+      try {
+        const bytes = await job.n.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: Math.max(1, Math.min(job.cap, Math.round(job.n.width))) } });
+        return { bytes };
+      } catch (error) {
+        return { error };
+      }
+    };
+    if (wantPreviews && options.prefetchPreviews === true && rasterTotal > 0) {
+      let retained = 0;
+      const jobs = [];
+      for (const [id, mc] of masterNodes) {
+        if (!exportedRootIds.has(id)) jobs.push({ id, n: mc, cap: 480 });
+      }
+      void mapConcurrent(jobs, 4, async (job) => {
+        if (stopPreparing || retained >= PREVIEW_PREFETCH_BYTES || isCancelledOpt?.()) return;
+        const task = renderPreview(job);
+        prepared.set(job.id, task);
+        const result = await task;
+        retained += result.bytes?.length ?? 0;
+      }).catch(() => {
+        // Prepared render failures are values, reported in the normal loop.
+        // If scheduling itself breaks, leave all unqueued jobs on demand.
+        stopPreparing = true;
+      });
+    }
+
     if (imageTotal > 0) enterPhase("images", imageTotal);
     if (!disableImages) {
       // Batches overlap native byte-fetch latency within a batch while emission order and peak memory stay bounded.
@@ -1308,6 +1372,7 @@ export async function exportDocument(figma, options = {}) {
       }
     }
 
+    stopPreparing = true;
     const previews = {};
     if (wantPreviews) {
       const previewedIds = new Set();
@@ -1334,7 +1399,10 @@ export async function exportDocument(figma, options = {}) {
           };
           let bytes;
           try {
-            bytes = await job.n.exportAsync({ format: "PNG", constraint: { type: "WIDTH", value: Math.max(1, Math.min(job.cap, Math.round(job.n.width))) } });
+            const result = await (prepared.get(job.id) ?? renderPreview(job));
+            prepared.delete(job.id);
+            if ("error" in result) throw result.error;
+            bytes = result.bytes;
           } catch (e) {
             recordUnsupported(job.id, "preview", String((e && e.message) || e));
             bump();

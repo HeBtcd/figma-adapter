@@ -740,6 +740,10 @@ window.onmessage = (e) => {
   if (!raw) return;
   try {
     const m = parseHostMessage(raw);
+    if (m?.type === 'scan-tick') {
+      post(m);
+      return;
+    }
     if (!m) return;
     if (m.type === 'cancelled') {
       if (m.runId != null && m.runId !== exportRunId) return;

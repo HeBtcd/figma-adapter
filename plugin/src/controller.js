@@ -1,6 +1,7 @@
 import { FRAME, HEIGHT, MAX_H } from "./panel.js";
 import { exportDocument } from "./export-doc.mjs";
 import { parseUiMessage } from "./protocol.js";
+import { createScanClock, snapshotNode } from "./scan.js";
 
 // Maximum selection/paste nodes resolved per batch to bound IPC payload & queue UI work.
 const NODE_CAP = 500;
@@ -49,6 +50,8 @@ const postSelection = () => {
 figma.on("selectionchange", postSelection);
 figma.on("currentpagechange", postSelection);
 
+const scanClock = createScanClock((message) => figma.ui.postMessage(message));
+
 figma.ui.onmessage = async (rawMsg) => {
   let msg;
   try {
@@ -58,6 +61,10 @@ figma.ui.onmessage = async (rawMsg) => {
     return;
   }
   if (!msg) return;
+  if (msg.type === "scan-tick") {
+    scanClock.resume(msg.tick);
+    return;
+  }
   if (msg.type === "cancel") {
     if (msg.runId != null && activeClientRunId != null && msg.runId !== activeClientRunId) return;
     activeExportId += 1;
@@ -154,6 +161,9 @@ figma.ui.onmessage = async (rawMsg) => {
     const value = await exportDocument(figma, {
       payload: Object.keys(payload).length ? payload : undefined,
       isCancelled: isRunCancelled,
+      snapshotNode,
+      yieldToHost: scanClock.yieldToHost,
+      prefetchPreviews: true,
       onImage: (path, b64) => {
         if (isRunCancelled()) return;
         figma.ui.postMessage(withRunId({ type: "image", path, b64 }, clientRunId));

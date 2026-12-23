@@ -38,6 +38,7 @@ export const IMAGE_UNIT_WEIGHT = 0.2;
 
 /**
  * @typedef {{ type: "cancel", runId?: number|null }
+ *   | { type: "scan-tick", tick: number }
  *   | { type: "focus-node", id: string }
  *   | { type: "resolve-nodes", nodeIds: string[] }
  *   | { type: "resize", height: number }
@@ -47,6 +48,7 @@ export const IMAGE_UNIT_WEIGHT = 0.2;
 
 /**
  * @typedef {{ type: "selection", nodes: LayerRef[] }
+ *   | { type: "scan-tick", tick: number }
  *   | { type: "resolved-nodes", nodes: LayerRef[] }
  *   | { type: "progress", runId?: number|null, phase?: string, done: number, total: number, weightDone?: number, weightTotal?: number }
  *   | { type: "snapshot", runId?: number|null, b64: string, width: number, height: number, index?: number, total?: number }
@@ -101,6 +103,11 @@ function parseLayerRefs(arr, label) {
   });
 }
 
+function scanTick(raw) {
+  if (!Number.isSafeInteger(raw.tick) || raw.tick <= 0) throw new TypeError("scan-tick: bad tick");
+  return { type: "scan-tick", tick: raw.tick };
+}
+
 /** @param {unknown} raw @returns {UiToHostMessage|null} */
 export function parseUiMessage(raw) {
   if (raw == null) return null;
@@ -108,6 +115,7 @@ export function parseUiMessage(raw) {
     throw new TypeError("UiToHostMessage: expected object with string type");
   }
   switch (raw.type) {
+    case "scan-tick": return scanTick(raw);
     case "cancel": {
       const runId = assertOptionalRunId(raw, "cancel");
       return runId !== undefined ? { type: "cancel", runId } : { type: "cancel" };
@@ -172,6 +180,7 @@ export function parseHostMessage(raw) {
     throw new TypeError("HostToUiMessage: expected object with string type");
   }
   switch (raw.type) {
+    case "scan-tick": return scanTick(raw);
     case "selection":
       return { type: "selection", nodes: parseLayerRefs(raw.nodes, "selection") };
     case "resolved-nodes":
