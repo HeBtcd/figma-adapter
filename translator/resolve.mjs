@@ -118,6 +118,15 @@ export function resolveDesign(designInput) {
     (n?.children ?? []).forEach((c) => w(c, n));
   })(documentNode, null);
 
+  // A compact plugin snapshot may be accompanied by the slot content trees from
+  // its matching local copy. They supply symbols/override keys, not extra pages.
+  const slotContents = new Map(Object.entries(design.slotContents ?? {}));
+  const indexSlotContent = (node) => {
+    if (node.id && !designById.has(node.id)) designById.set(node.id, node);
+    for (const child of node.children ?? []) indexSlotContent(child);
+  };
+  for (const slot of slotContents.values()) indexSlotContent(slot);
+
   const instById = new Map();
   const okeyToId = new Map();
   for (const n of designById.values()) {
@@ -330,8 +339,61 @@ export function resolveDesign(designInput) {
   const declaredOverrides = new Map();
   const unmarked = (addr) => addr.split(";").map((s) => (s.startsWith("I") ? s.slice(1) : s)).join(";");
   const swappedTo = new Map();
+  const normField = (f) => (f === "stokeTopWeight" ? "strokeTopWeight" : f);
+  // Expanded Plugin API children are the observed instance, including added and
+  // removed slot layers. Keep them verbatim while retaining evidence used by
+  // Unity's inherited-field policy for mapped prefab members.
+  const recordExpanded = (inst) => {
+    const actual = new Map();
+    const index = (node, ownProps) => {
+      actual.set(unmarked(node.id), node);
+      materializedIds.add(node.id);
+      if (ownProps) {
+        for (const [field, key] of Object.entries(node.componentPropertyReferences ?? {})) {
+          const property = inst.componentProperties?.[key];
+          if (!property || property.value === undefined) continue;
+          const targetField = field === "mainComponent" ? "componentId" : PLUGIN_REF_TO_WIRE[field] ?? field;
+          recordPropProv(node.id, {
+            instanceId: inst.id, defId: key.split("#").at(-1), defKey: key, propType: property.type,
+            nodeField: field, targetField, value: property.value, bubbled: false,
+          });
+        }
+      }
+      for (const child of node.children ?? []) index(child, ownProps && node.type !== "INSTANCE");
+    };
+    actual.set(unmarked(inst.id), inst);
+    for (const child of inst.children ?? []) index(child, true);
+    const base = unmarked(inst.id);
+    const byPath = guids => actual.get([base, ...guids.map(guidStr)].join(";"));
+    for (const override of inst.overrides ?? []) {
+      const node = override.id && actual.get(unmarked(override.id));
+      if (node && Array.isArray(override.overriddenFields) && override.overriddenFields.length)
+        recordOvProv(node.id, inst.id, [], {}, override.overriddenFields.map(normField));
+    }
+    for (const patch of inst.symbolData?.symbolOverrides ?? []) {
+      const guids = patch.guidPath?.guids ?? [];
+      const node = byPath(guids);
+      if (!node) continue;
+      const { applied } = decodePatchEntries(patch, node.id.split(";").pop(), null, false);
+      recordOvProv(node.id, inst.id, guids.map(guidStr), applied);
+      if (patch.overriddenSymbolID && node.componentId) {
+        const master = guids.length ? designById.get(idOfGuid(guids.at(-1))) : null;
+        swapProv.set(node.id, { wasComp: master?.componentId ?? null, toComp: node.componentId, byInstanceId: inst.id, via: "symbolOverride" });
+      }
+    }
+    for (const { guidPath, ...fields } of inst.derivedSymbolData ?? []) {
+      const node = byPath(guidPath?.guids ?? []);
+      if (!node) continue;
+      const { applied, keys } = decodePatchEntries(fields, node.id.split(";").pop(), null, false);
+      if (keys.length) derivedProv.set(node.id, { fields: keys, values: applied, instanceId: inst.id });
+    }
+  };
   const materialize = (inst, parentAbs, inherited = null, parentScale = 1, inheritedMeta = null, scaleSourceInstId = null) => {
     materializedIds.add(inst.id);
+    if (inst._childrenExpanded === true) {
+      recordExpanded(inst);
+      return;
+    }
     const wireId = inst.id.split(";").pop();
     const kn = instById.get(wireId);
     const wasComp = inst.componentId ?? null;
@@ -402,7 +464,6 @@ export function resolveDesign(designInput) {
       }
       return rawId;
     };
-    const normField = (f) => (f === "stokeTopWeight" ? "strokeTopWeight" : f);
     for (const ro of inst.overrides ?? kn?.overrides ?? []) {
       if (ro?.id && Array.isArray(ro.overriddenFields)) {
         const normFields = ro.overriddenFields.map(normField);
@@ -499,6 +560,7 @@ export function resolveDesign(designInput) {
     if (assignedKiwi.size || assignedPlugin.size) {
       const resolvePropValueForField = (key, rawVal, isPlugin) => {
         if (isPlugin) {
+          if (rawVal?.type === "SLOT" && rawVal.value === undefined) return { patchVal: undefined, cleanVal: undefined };
           const val = rawVal && typeof rawVal === "object" && "value" in rawVal ? rawVal.value : rawVal;
           if (val === undefined) return { patchVal: undefined, cleanVal: undefined };
           if (key === "textData") return { patchVal: typeof val === "string" ? { characters: val } : val, cleanVal: val };
@@ -630,13 +692,13 @@ export function resolveDesign(designInput) {
         ? mul(pAbsI ?? IDENT, inst.transform ?? IDENT)
         : inst.absoluteTransform,
     );
-    const mirror = (s, pAbs) => {
+    const mirror = (s, pAbs, childPrefix = p) => {
       let out;
       if (k === 1) {
-        out = { ...s, id: `${p};${s.id}` };
+        out = { ...s, id: `${childPrefix};${s.id}` };
       } else {
         const res = rescaled(s, k);
-        out = { ...res.out, id: `${p};${s.id}` };
+        out = { ...res.out, id: `${childPrefix};${s.id}` };
         scaleProv.set(out.id, {
           scale: k,
           fromInstanceId: effScaleSource ?? inst.id,
@@ -669,8 +731,14 @@ export function resolveDesign(designInput) {
       }
       applyPatch(out, patch, s.id.split(";").pop());
       if (out.type === "INSTANCE") builtSym.set(out, srcComp);
+      const slot = s.type === "SLOT" ? slotContents.get(out.slotContentId) : null;
+      if (slot) {
+        // The slot frame's layout is instance-specific, including when it is empty.
+        for (const key of ["size", "transform", "layoutMode", "itemSpacing", "paddingLeft", "paddingRight", "paddingTop", "paddingBottom"])
+          if (slot[key] !== undefined) out[key] = slot[key];
+      }
       const abs = setAbs(out, mul(pAbs, out.transform ?? IDENT));
-      const kids = (s.children ?? []).map((c) => mirror(c, abs));
+      const kids = ((slot ?? s).children ?? []).map((c) => mirror(c, abs, slot ? `${childPrefix};I${s.id}` : childPrefix));
       if (kids.length) out.children = kids;
       else delete out.children;
       return out;
@@ -714,7 +782,7 @@ export function resolveDesign(designInput) {
         for (let i = 0; i < (templateKids ?? []).length; i += 1) {
           const sc = templateKids[i];
           const mk = materializedKids[i];
-          if (!sc || !mk || mk.type === "INSTANCE") continue;
+          if (!sc || !mk || mk.type === "INSTANCE" || (mk.type === "SLOT" && slotContents.has(mk.slotContentId))) continue;
           const matchingPre = preByAddr.get(mk.id);
           if (matchingPre && Array.isArray(matchingPre.children) && matchingPre.children.length) {
             mk.children ??= [];

@@ -930,6 +930,8 @@ export async function exportDocument(figma, options = {}) {
     };
 
     const birthIds = (view, inst) => {
+      // The live children of a slot may belong to a different component or to this instance.
+      if (view.type === "SLOT") return;
       const vs = view.children ?? [];
       const ns = inst.children ?? [];
       if (vs.length !== ns.length) {
@@ -982,9 +984,11 @@ export async function exportDocument(figma, options = {}) {
 
       const ovOut = [];
       const derivedOut = [];
+      let hasSlot = false;
       const baseLen = inst.id.split(";").length;
       for (const node of inst.findAll(() => true)) {
         await maybeYield();
+        if (node.type === "SLOT") hasSlot = true;
         let nestedMc = null;
         if (node.type === "INSTANCE") {
           nestedMc = await mainComponentOf(node);
@@ -1049,10 +1053,10 @@ export async function exportDocument(figma, options = {}) {
           if (Object.keys(ovEntry).length > 1) ovOut.push(ovEntry);
         }
       }
-      return { ov: ovOut, derived: derivedOut };
+      return { ov: ovOut, derived: derivedOut, hasSlot };
     };
 
-    const toViewRaw = async (n, forMaster) => {
+    const toViewRaw = async (n, forMaster, expandChildren) => {
       if (n.type === "COMPONENT" && masters.has(n.id)) {
         if (!forMaster) emitted.add(n.id);
         return masters.get(n.id);
@@ -1085,10 +1089,9 @@ export async function exportDocument(figma, options = {}) {
             d.componentExternal = true;
             recordUnsupported(n.id, "mainComponent", "instance has no main component");
           }
-          if (Array.isArray(n.children) && n.children.length) {
-            d.children = [];
-            for (const c of n.children) d.children.push(await toView(c, forMaster));
-          }
+          d._childrenExpanded = true;
+          d.children = [];
+          for (const c of n.children ?? []) d.children.push(await toView(c, forMaster, true));
           return d;
         }
         if (!mc) {
@@ -1096,21 +1099,25 @@ export async function exportDocument(figma, options = {}) {
           recordUnsupported(n.id, "mainComponent", "instance has no main component");
           if (Array.isArray(n.children) && n.children.length) {
             d.children = [];
-            for (const c of n.children) d.children.push(await toView(c, forMaster));
+            for (const c of n.children) d.children.push(await toView(c, forMaster, expandChildren));
           }
           return d;
         }
         d.componentId = mc.id;
         await needMaster(mc, n);
-        const { ov, derived } = await overridesOf(n, mc);
+        const { ov, derived, hasSlot } = await overridesOf(n, mc);
         const symbolData = {};
         if (ov.length) symbolData.symbolOverrides = ov;
         if (typeof d.uniformScaleFactor === "number") symbolData.uniformScaleFactor = d.uniformScaleFactor;
         if (Object.keys(symbolData).length) d.symbolData = symbolData;
         if (derived.length) d.derivedSymbolData = derived;
-        if (hasStructuralDiff(masters.get(mc.id), n) && Array.isArray(n.children) && n.children.length) {
+        // SLOT assignments can replace even an equal-sized subtree below a nested instance.
+        // Keep its live children and master identity so the importer can still bind overrides.
+        const expanded = expandChildren || hasSlot;
+        if (expanded || hasStructuralDiff(masters.get(mc.id), n)) {
+          d._childrenExpanded = true;
           d.children = [];
-          for (const c of n.children) d.children.push(await toView(c, forMaster));
+          for (const c of n.children ?? []) d.children.push(await toView(c, forMaster, true));
         } else {
           await queueInstanceRasters(n, mc);
         }
@@ -1119,13 +1126,13 @@ export async function exportDocument(figma, options = {}) {
       queueRaster(n);
       if (Array.isArray(n.children) && n.children.length) {
         d.children = [];
-        for (const c of n.children) d.children.push(await toView(c, forMaster));
+        for (const c of n.children) d.children.push(await toView(c, forMaster, expandChildren));
       }
       return d;
     };
 
-    const toView = async (n, forMaster) => {
-      const d = await toViewRaw(n, forMaster);
+    const toView = async (n, forMaster, expandChildren = false) => {
+      const d = await toViewRaw(n, forMaster, expandChildren);
       scanNodes += 1;
       if (!forMaster) stageDone += 1;
       progress();
@@ -1417,13 +1424,13 @@ export async function exportDocument(figma, options = {}) {
   }
 
   if (payload.scope === "document") {
+    // A headless page may expose loadAsync while its sections are still incomplete.
+    const loadDocument = typeof figma.loadAllPagesAsync === "function";
+    if (loadDocument) await figma.loadAllPagesAsync();
     const allPages = [...figma.root.children];
-    if (typeof figma.loadAllPagesAsync === "function" && allPages.some((p) => p !== figma.currentPage && typeof p.loadAsync !== "function")) {
-      await figma.loadAllPagesAsync();
-    }
     const inputs = [];
     for (const page of allPages) {
-      if (page !== figma.currentPage && typeof page.loadAsync === "function") await page.loadAsync();
+      if (!loadDocument && page !== figma.currentPage && typeof page.loadAsync === "function") await page.loadAsync();
       inputs.push({ id: page.id, name: page.name, page, roots: [...page.children] });
     }
     const r = await extractScope(inputs, false);

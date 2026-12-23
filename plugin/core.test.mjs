@@ -328,3 +328,18 @@ test("Iron Core mutation testing achieves 100% mutant kill rate across zip.js, p
   }
   assert.equal(killed, mutants.length);
 });
+
+test("whole-document export loads section children before enumerating pages", async () => {
+  const root = { name: "Tournament", children: [] };
+  const page = { id: "0:1", name: "Design", type: "PAGE", children: [], async loadAsync() {} };
+  const frame = { id: "3:4", type: "FRAME", name: "Entry", width: 120, height: 80, children: [] };
+  const section = { id: "1:2", type: "SECTION", name: "Delivery", children: [] };
+  page.children = [section];
+  root.children = [page];
+  const figma = {
+    root, currentPage: page, mixed: Symbol("mixed"), editorType: "figma",
+    async loadAllPagesAsync() { section.children = [frame]; },
+  };
+  const doc = await exportDocument(figma, { payload: { scope: "document" }, disableRaster: true });
+  assert.equal(doc.document.children[0].children[0].children?.[0]?.id, frame.id);
+});

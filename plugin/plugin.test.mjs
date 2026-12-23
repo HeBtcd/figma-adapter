@@ -294,8 +294,46 @@ function createPluginEnv({ cloneShouldThrow = true } = {}) {
     base64Encode: (bytes) => Buffer.from(bytes).toString("base64"),
   };
 
-  return { figma, singularParent };
+  return { figma, singularParent, wireNode };
 }
+
+test("exports assigned and empty slot children with their owning instance identities", async () => {
+  const { figma, wireNode } = createPluginEnv();
+  const node = (id, type, children = [], props = {}) => ({
+    id, type, name: type, width: 100, height: 50, children, ...props,
+  });
+  const slotMaster = wireNode(node("50:1", "COMPONENT", [
+    node("50:2", "SLOT", [node("50:3", "TEXT", [], { characters: "Default" })]),
+  ], { key: "slot-component" }));
+  const instance = (id, children) => node(id, "INSTANCE", children, {
+    getMainComponentAsync: async () => slotMaster, overrides: [],
+  });
+  const hostMaster = wireNode(node("51:1", "COMPONENT", [
+    instance("51:2", [node("I51:2;50:2", "SLOT")]),
+  ], { key: "host-component" }));
+  const nested = instance("I52:1;51:2", [node("I52:1;51:2;50:2", "SLOT", [
+    node("I52:1;51:2;50:2;52:5", "TEXT", [], { characters: "Assigned" }),
+  ])]);
+  const host = wireNode(node("52:1", "INSTANCE", [nested], {
+    getMainComponentAsync: async () => hostMaster, overrides: [],
+  }));
+  figma.currentPage.selection = [host];
+  const capture = async () => {
+    const design = await exportDocument(figma, { payload: { scope: "selection", disableRaster: true } });
+    return design.document.children[0].children[0];
+  };
+  const result = await capture();
+  assert.equal(result._childrenExpanded, true);
+  assert.equal(result.componentId, "51:1");
+  assert.equal(result.children[0]._childrenExpanded, true);
+  assert.equal(result.children[0].componentId, "50:1");
+  assert.equal(result.children[0].children[0].children[0].textData.characters, "Assigned");
+
+  nested.children[0].children = [];
+  const empty = await capture();
+  assert.equal(empty.children[0]._childrenExpanded, true);
+  assert.equal(empty.children[0].children[0].children?.length ?? 0, 0);
+});
 
 test("plugin/src/export-doc.mjs exports canonical design.json without clone(), NaN, fabrication, or lose() crashes", async () => {
   const { figma } = createPluginEnv({ cloneShouldThrow: true });

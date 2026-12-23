@@ -22,7 +22,7 @@ function parseOutArg(argv) {
 }
 
 const outPath = parseOutArg(process.argv.slice(2));
-const shell = readFileSync(join(HERE, "ui.html"), "utf8").replace(/^\uFEFF/, "");
+const shell = readFileSync(join(HERE, "ui.html"), "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
 
 const uiBundle = await esbuild.build({
   entryPoints: [join(HERE, "src", "app.js")],
